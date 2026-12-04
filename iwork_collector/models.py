@@ -89,6 +89,14 @@ def normalize_snapshot(value, trusted=False):
                 parsed = urlsplit(item['url'])
                 if parsed.scheme not in ('https', 'http') or not parsed.hostname or parsed.username:
                     raise ValueError('仅支持无嵌入凭证的 HTTP(S) 资源地址')
+            if item.get('page_click'):
+                page = urlsplit(result['url'])
+                entity_ids = [value for name, value in parse_qsl(page.query) if name == 'entityId']
+                if (key != 'attachments' or item.get('transport', 'browser') != 'browser' or item.get('page_fetch')
+                        or item.get('url') != result['url'] or page.scheme != 'https'
+                        or page.netloc != 'iwork.faw.cn' or page.path != '/development/project/defect'
+                        or entity_ids != [result['bug_id']]):
+                    raise ValueError('附件下载按钮必须来自当前 iWork 工单页面')
     return result
 
 

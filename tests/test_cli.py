@@ -19,8 +19,8 @@ class CliTests(unittest.TestCase):
             result = self.command('--root', temp, 'demo')
             folder = Path(result['folder'])
             self.assertRegex(folder.name, r'^bug_\d{6}_123456$')
-            self.assertTrue((folder/'复现说明.txt').exists())
-            self.assertTrue((folder/'设备日志/system.log').exists())
+            self.assertTrue((folder/'attachments/复现说明.txt').exists())
+            self.assertTrue((folder/'attachments/设备日志/system.log').exists())
             self.assertTrue((folder/'bugreport.md').exists())
             self.assertFalse(list(folder.rglob('*.zip')))
 

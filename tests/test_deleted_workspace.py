@@ -18,7 +18,7 @@ class DeletedWorkspaceTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / 'workspace'
-        self.service = Service(self.root)
+        self.service = Service(self.root, auto_wake=False)
         self.addCleanup(self.service.close)
         source = Path(self.temp.name) / 'original.zip'
         with zipfile.ZipFile(source, 'w') as archive:
@@ -45,7 +45,7 @@ class DeletedWorkspaceTests(unittest.TestCase):
         result = self.service.run(result['job_id'])
         folder = Path(result['folder'])
         self.assertEqual(result['status'], 'ready')
-        self.assertEqual((folder / 'original/android/system.log').read_text(), 'original evidence')
+        self.assertEqual((folder / 'attachments/original/android/system.log').read_text(), 'original evidence')
         identity = json.loads((folder / '.iwork/workspace.json').read_text())
         self.assertEqual(identity, {'bug_id': '10000002', 'source': 'iwork'})
         self.assertTrue((folder / '.iwork/source' / result['job_id'] / 'ticket.json').is_file())
@@ -62,6 +62,14 @@ class DeletedWorkspaceTests(unittest.TestCase):
         self.remove_folder()
         self.assert_recollected(self.service.capture(self.snapshot, trusted=True))
 
+    def test_manual_capture_recreates_both_the_deleted_task_and_folder(self):
+        result = self.service.delete_job(self.first['job_id'], 'delete-before-recapture')
+        self.assertEqual(result['outcome'], 'completed')
+        self.assertTrue(self.folder.exists())
+        shutil.rmtree(self.folder)
+        self.assertIsNone(self.service.capture(self.snapshot, trusted=True, automatic=True, prompt_existing=True))
+        self.assert_recollected(self.service.capture(self.snapshot, trusted=True, prompt_existing=True))
+
     def test_resume_after_deleting_folder_returns_replacement_job(self):
         self.remove_folder()
         self.assert_recollected(self.service.resume(self.first['job_id']))
@@ -74,7 +82,7 @@ class DeletedWorkspaceTests(unittest.TestCase):
         summary = json.loads(result.stdout)
         self.assertEqual(summary['status'], 'ready')
         self.assertNotEqual(summary['job_id'], self.first['job_id'])
-        self.assertEqual((Path(summary['folder']) / 'original/android/system.log').read_text(),
+        self.assertEqual((Path(summary['folder']) / 'attachments/original/android/system.log').read_text(),
                          'original evidence')
 
     def test_worker_after_deleting_folder_collects_into_new_workspace(self):
@@ -89,7 +97,7 @@ class DeletedWorkspaceTests(unittest.TestCase):
         self.assertTrue((self.folder / '.iwork/workspace.json').is_file())
         ticket = self.folder / '.iwork/source' / result['job_id'] / 'ticket.json'
         self.assertEqual(json.loads(ticket.read_text())['bug_id'], '10000002')
-        self.assertEqual((self.folder / 'original/android/system.log').read_text(), 'original evidence')
+        self.assertEqual((self.folder / 'attachments/original/android/system.log').read_text(), 'original evidence')
 
     def test_unrelated_folder_without_matching_manifest_is_not_adopted(self):
         (self.folder / '.iwork/workspace.json').unlink()
@@ -110,7 +118,7 @@ class DeletedWorkspaceTests(unittest.TestCase):
     def test_changed_snapshot_can_reuse_known_recreated_folder(self):
         (self.folder / '.iwork/workspace.json').unlink()
         shutil.rmtree(self.folder / '.iwork/source')
-        output = self.folder / 'original/android/system.log'
+        output = self.folder / 'attachments/original/android/system.log'
         inode = output.stat().st_ino
         result = self.service.capture({**self.snapshot, 'description': 'updated facts'}, trusted=True)
         self.assertEqual(result['folder'], str(self.folder))
@@ -127,7 +135,8 @@ class DeletedWorkspaceTests(unittest.TestCase):
         replacement = self.service.capture(snapshot, retry_failed=True)
         self.assertNotEqual(replacement['job_id'], first['job_id'])
         self.assertEqual(self.service.state.task_get(task['task_id'])['status'], 'failed')
-        self.service.browser_result(task['task_id'], 'complete', download_id=5, path='/does/not/exist')
+        self.service.browser_result(task['task_id'], 'complete', download_id=5, path='/does/not/exist',
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         self.assertEqual(self.service.state.get(first['job_id'])['status'], 'cancelled')
         self.assertEqual(self.service.state.get(replacement['job_id'])['status'], 'captured')
 
@@ -181,7 +190,7 @@ class DeletedWorkspaceTests(unittest.TestCase):
         @contextlib.contextmanager
         def replace_before_lock(*args, **kwargs):
             shutil.rmtree(self.folder)
-            other = Service(self.root)
+            other = Service(self.root, auto_wake=False)
             try:
                 replacement.update(other.capture({**self.snapshot, 'description': 'new facts'}, trusted=True))
             finally:

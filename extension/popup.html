@@ -6,19 +6,36 @@
   <main>
     <section class="capture-intro"><p class="eyebrow">当前页面 → 本机证据目录</p><h1>把问题现场带回来。</h1><p class="muted">采集可见正文、评论和附件，保留原始文件名。</p><button id="capture" class="primary wide" type="button">采集当前 Bug</button></section>
     <div id="notice" role="status" aria-live="polite" class="notice" hidden></div>
-    <section class="job-section" aria-labelledby="job-heading"><div class="section-heading"><h2 id="job-heading">最近任务</h2><button id="refresh" class="text-button" type="button">刷新</button></div>
+    <section class="job-section" aria-labelledby="job-heading"><div class="section-heading"><h2 id="job-heading">最近任务</h2><div><button id="toggle-archive" class="text-button" type="button" aria-pressed="false">归档列表</button><button id="refresh" class="text-button" type="button">刷新</button></div></div>
       <div id="empty" class="empty">打开问题详情页，然后点击「采集当前 Bug」。</div>
-      <label id="job-label" class="sr-only" for="jobs">选择采集任务</label><select id="jobs" hidden></select>
+      <ul id="jobs" class="job-list" aria-labelledby="job-heading" hidden></ul>
+      <div id="pages" class="section-heading" hidden><button id="previous-page" class="text-button" type="button">上一页</button><span id="page-label"></span><button id="next-page" class="text-button" type="button">下一页</button></div>
       <article id="job" hidden>
         <div class="job-title"><strong id="bug-id"></strong><span id="stage" class="stage"></span></div>
         <p id="job-title" class="muted"></p>
         <p id="activity-name" class="activity-name" hidden></p>
         <div id="progress-track" class="progress" aria-hidden="true"><span id="progress-fill"></span></div><p id="progress-text" class="progress-text" role="status"></p>
+        <p id="blocking" class="blocking" role="status" hidden></p>
         <div id="gap-box" class="gap-box"><h3>仍需补充</h3><ul id="gaps"></ul></div>
-        <div class="actions"><button id="open-report" class="secondary" type="button">打开报告</button><button id="open-folder" class="secondary" type="button">打开目录</button><button id="resume" class="text-button" type="button">重试 / 继续</button><button id="cancel" class="text-button danger" type="button">取消采集</button></div>
+        <div id="material-panel" class="gap-box" hidden><h3>材料详情</h3><ul id="materials"></ul></div>
+        <div class="actions"><button id="open-report" class="secondary" type="button">打开报告</button><button id="open-folder" class="secondary" type="button">打开目录</button><button id="show-materials" class="text-button" type="button">查看材料详情</button><button id="resume" class="text-button" type="button" hidden>重试选中材料</button><button id="cancel" class="text-button danger" type="button">取消采集</button><button id="refresh-sources" class="text-button" type="button">刷新工单来源</button><button id="recapture" class="text-button" type="button">重新采集</button><button id="archive" class="text-button" type="button">归档</button><button id="unarchive" class="text-button" type="button">移回列表</button></div>
       </article>
     </section>
   </main>
+  <dialog id="existing-capture" class="task-dialog" aria-labelledby="existing-capture-title" aria-describedby="existing-capture-description">
+    <form method="dialog">
+      <h2 id="existing-capture-title"></h2>
+      <p id="existing-capture-description">刷新会更新现有任务状态。重新采集会停止并清理旧任务，再更新报告。已保存的证据会保留。</p>
+      <div class="actions"><button class="text-button" value="cancel">返回</button><button class="secondary" value="refresh" autofocus>刷新</button><button id="replace-capture" class="text-button danger" value="replace">清除并重新采集</button></div>
+    </form>
+  </dialog>
+  <dialog id="confirm-delete" class="task-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+    <form method="dialog">
+      <h2 id="delete-title"></h2>
+      <p id="delete-description">任务会停止，任务记录和暂存会清除。已生成的报告和证据会保留。</p>
+      <div class="actions"><button class="secondary" value="cancel" autofocus>返回</button><button class="text-button danger" value="delete">删除任务</button></div>
+    </form>
+  </dialog>
   <footer><span id="connection" class="connection">正在连接本地助手…</span><span>文件保存在本机</span></footer>
   <script type="module" src="popup.mjs"></script>
 </body></html>

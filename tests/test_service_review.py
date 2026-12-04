@@ -17,7 +17,7 @@ class ServiceReviewTests(unittest.TestCase):
         self.root = Path(self.temp.name) / 'work'
         self.downloads = Path(self.temp.name) / 'Downloads'
         self.downloads.mkdir()
-        self.service = Service(self.root, downloads_root=self.downloads)
+        self.service = Service(self.root, downloads_root=self.downloads, auto_wake=False)
         self.addCleanup(self.service.close)
 
     def snapshot(self, **values):
@@ -38,7 +38,8 @@ class ServiceReviewTests(unittest.TestCase):
         path = self.downloads / task['relative_path']
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-        self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path))
+        self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path),
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         return summary, task
 
     def test_browser_login_html_and_error_json_do_not_become_log_evidence(self):
@@ -50,7 +51,8 @@ class ServiceReviewTests(unittest.TestCase):
             self.assertFalse((Path(result['folder']) / name).exists())
             self.assertTrue(result['gaps'])
             # Duplicate terminal completion must still be harmless after ingestion failure.
-            self.service.browser_result(task['task_id'], 'complete', download_id=1, path='/does/not/exist')
+            self.service.browser_result(task['task_id'], 'complete', download_id=1, path='/does/not/exist',
+                                        attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
 
     def test_resume_keeps_missing_ocr_and_observation_gaps(self):
         summary = self.local_capture('screen.png', b'fake-image')
@@ -82,13 +84,13 @@ class ServiceReviewTests(unittest.TestCase):
         self.service.run(first['job_id'])
         self.service.run(second['job_id'])
         manifest = json.loads((Path(second['folder']) / '.iwork/manifest.json').read_text())
-        self.assertEqual({a['path'] for a in manifest['artifacts']}, {'a.log', 'b.log'})
+        self.assertEqual({a['path'] for a in manifest['artifacts']}, {'attachments/a.log', 'attachments/b.log'})
 
     def test_missing_or_modified_done_evidence_cannot_report_ready(self):
         for name, change in [('missing.log', None), ('modified.log', b'user edit')]:
             summary = self.local_capture(name, description=name)
             self.service.run(summary['job_id'])
-            output = Path(summary['folder']) / name
+            output = Path(summary['folder']) / 'attachments' / name
             if change is None:
                 output.unlink()
             else:
@@ -116,14 +118,14 @@ class ServiceReviewTests(unittest.TestCase):
         # Restart/resume has enough staged material to replay successful extraction.
         result = self.service.run(summary['job_id'])
         self.assertEqual(result['status'], 'ready')
-        self.assertEqual((Path(result['folder']) / 'log.txt').read_bytes(), b'archive evidence')
+        self.assertEqual((Path(result['folder']) / 'attachments/log.txt').read_bytes(), b'archive evidence')
 
-    def test_cancel_reports_busy_during_worker_and_cancels_afterwards(self):
+    def test_cancel_persists_during_worker_and_cancels_afterwards(self):
         summary = self.local_capture('slow.log')
         entered, release = threading.Event(), threading.Event()
         failures = []
         def worker():
-            service = Service(self.root, downloads_root=self.downloads)
+            service = Service(self.root, downloads_root=self.downloads, auto_wake=False)
             original = service._ingest
             def slow(*args):
                 entered.set()
@@ -141,9 +143,9 @@ class ServiceReviewTests(unittest.TestCase):
         thread.start()
         self.assertTrue(entered.wait(5))
         try:
-            # Cancel must not block the extension queue behind a long worker.
-            with self.assertRaises(ValueError):
-                self.service.cancel(summary['job_id'])
+            # Cancel persists even while a worker holds the lock; it never blocks.
+            cancelling = self.service.cancel(summary['job_id'])
+            self.assertEqual(cancelling['status'], 'cancelling')
         finally:
             release.set()
             thread.join(5)
@@ -157,18 +159,23 @@ class ServiceReviewTests(unittest.TestCase):
             {'id': 'retry', 'name': 'retry.log', 'url': 'https://example.test/retry'}]))
         self.service.run(summary['job_id'])
         task = self.service.browser_poll()['tasks'][0]
-        self.service.browser_result(task['task_id'], 'started', download_id=1)
-        self.service.browser_result(task['task_id'], 'failed', download_id=1, error='interrupted')
+        self.service.browser_result(task['task_id'], 'started', download_id=1,
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
+        self.service.browser_result(task['task_id'], 'failed', download_id=1, error='interrupted',
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         self.service.run(summary['job_id'])
         self.service.resume(summary['job_id'])
-        self.service.browser_result(task['task_id'], 'started', download_id=2)
+        task = self.service.state.task_get(task['task_id'])
+        self.service.browser_result(task['task_id'], 'started', download_id=2,
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         path = self.downloads / task['relative_path']
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'retried log')
-        self.service.browser_result(task['task_id'], 'complete', download_id=2, path=str(path))
+        self.service.browser_result(task['task_id'], 'complete', download_id=2, path=str(path),
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         result = self.service.run(summary['job_id'])
         self.assertEqual(result['status'], 'ready')
-        self.assertEqual((Path(result['folder']) / 'retry.log').read_bytes(), b'retried log')
+        self.assertEqual((Path(result['folder']) / 'attachments/retry.log').read_bytes(), b'retried log')
 
     def test_ready_job_inherits_unresolved_processing_gaps_from_shared_manifest(self):
         clean = self.local_capture('clean.log')
@@ -230,14 +237,23 @@ class ServiceReviewTests(unittest.TestCase):
         browser_file = self.downloads / task['relative_path']
         browser_file.parent.mkdir(parents=True)
         browser_file.write_bytes(b'durable browser log')
+        # The receipt registers the handoff without touching the browser copy.
+        self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(browser_file),
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
+        self.assertEqual(self.service.state.task_get(task['task_id'])['status'], 'handoff_pending')
         real_unlink = Path.unlink
         def fail_browser(target, *args, **kwargs):
             if target == browser_file:
                 raise PermissionError('interrupted browser cleanup')
             return real_unlink(target, *args, **kwargs)
+        # The worker stages the evidence but its cleanup is interrupted; the copy
+        # is kept and a gap is recorded rather than losing the source.
         with patch.object(Path, 'unlink', fail_browser):
-            with self.assertRaises(PermissionError):
-                self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(browser_file))
+            interrupted = self.service.run(summary['job_id'])
+        self.assertEqual(interrupted['status'], 'partial')
+        self.assertTrue(browser_file.exists())
+        self.assertTrue(any('清理' in gap for gap in interrupted['gaps']))
+        # A later worker pass retries cleanup and reaches ready.
         result = self.service.run(summary['job_id'])
         self.assertEqual(result['status'], 'ready')
         self.assertFalse(browser_file.exists())

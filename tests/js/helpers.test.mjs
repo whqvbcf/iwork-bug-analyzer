@@ -35,3 +35,12 @@ test('download filename must equal the registered path and original basename', (
     assert.throws(() => validateDownloadTask({task_id:'t',job_id:'j',name:'日志.zip',url:'https://example.com/a',relative_path}), /路径/);
   }
 });
+
+test('attempt-scoped download path binds workspace, job, task and attempt', () => {
+  const task={task_id:'t',job_id:'j',workspace_id:'w',attempt_id:'att_1',name:'日志.zip',url:'https://example.com/a',relative_path:'iwork-collector/w/j/t/att_1/日志.zip'};
+  assert.equal(validateDownloadTask(task).name, '日志.zip');
+  for (const relative_path of ['iwork-collector/w/j/t/att_2/日志.zip','iwork-collector/other/j/t/att_1/日志.zip','iwork-collector/j/t/日志.zip']) {
+    assert.throws(() => validateDownloadTask({...task,relative_path}), /路径/);
+  }
+  assert.throws(() => validateDownloadTask({...task,attempt_id:'att/1'}), /路径/);
+});

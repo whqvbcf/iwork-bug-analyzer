@@ -23,8 +23,12 @@ class ArchiveError(ValueError):
 
 
 def check_disk_space(path, required=0):
-    if shutil.disk_usage(path).free < required + 1024 ** 3:
-        raise ArchiveError('磁盘空间不足，处理需保留至少 1 GiB 可用空间')
+    gibibyte = 1024 ** 3
+    free = shutil.disk_usage(path).free
+    minimum = required + gibibyte
+    if free < minimum:
+        raise ArchiveError(f'磁盘空间不足（{path}），当前可用 {free / gibibyte:.2f} GiB，'
+                           f'本次至少需要 {minimum / gibibyte:.2f} GiB（含预留空间）')
 
 
 _SUFFIXES = ('.tar.gz', '.tar.bz2', '.tar.xz', '.tar.zst', '.tgz', '.tbz2', '.txz',

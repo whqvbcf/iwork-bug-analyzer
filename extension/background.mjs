@@ -1,10 +1,25 @@
 import { CollectorBridge } from './lib/bridge.mjs';
 
 const bridge=new CollectorBridge(chrome);
-// All state mutations share this queue, including download callbacks and alarms.
-let queue=Promise.resolve();
-const serial=work=>{const next=queue.then(work,work);queue=next.catch(()=>{});return next;};
-const poll=()=>serial(()=>bridge.poll()).catch(()=>{});
+function serialQueue() {
+  let queue = Promise.resolve();
+  return work => {
+    const next = queue.then(work);
+    queue = next.catch(() => {});
+    return next;
+  };
+}
+const browserWork = serialQueue();
+const controls = serialQueue();
+let queuedPoll;
+const requestPoll = () => {
+  queuedPoll ??= browserWork(() => {
+    queuedPoll = undefined;
+    return bridge.poll();
+  });
+  return queuedPoll;
+};
+const poll=()=>requestPoll().catch(()=>{});
 const ensureAlarm=()=>chrome.alarms.create('iwork-collector-poll',{periodInMinutes:0.5});
 chrome.runtime.onInstalled.addListener(()=>{ensureAlarm();poll();});
 chrome.runtime.onStartup.addListener(()=>{ensureAlarm();poll();});
@@ -13,13 +28,20 @@ chrome.downloads.onChanged.addListener(change=>{if(change.state)poll();});
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   // Only packaged extension pages can issue actions; never accept page messages.
   if(sender.id!==chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return false;
-  const allowed=new Set(['ping','capture','status','list_jobs','resume','cancel','open']);
+  const allowed=new Set(['ping','capture','status','list_jobs','resume','cancel','open','job_detail',
+    'operation_status','refresh_sources','archive_jobs','unarchive_jobs','delete_job']);
   if(message?.action==='state') {
-    serial(()=>bridge.load()).then(result=>respond({ok:true,result}),error=>respond({ok:false,error:{message:error.message}}));
+    bridge.load().then(result=>respond({ok:true,result}),error=>respond({ok:false,error:{message:error.message}}));
   } else if(message?.action==='poll') {
-    serial(()=>bridge.poll()).then(result=>respond({ok:true,result}),error=>respond({ok:false,error:{message:error.message}}));
+    requestPoll().then(result=>respond({ok:true,result}),error=>respond({ok:false,error:{message:error.message}}));
   } else if(message?.action==='native' && allowed.has(message.method)) {
-    serial(()=>bridge.request(message.method,message.params || {})).then(result=>{respond({ok:true,result});if(['capture','resume'].includes(message.method))poll();},error=>respond({ok:false,error:{message:error.message,code:error.code}}));
+    const params = message.params || {};
+    const preflight = message.method === 'capture' && params.retry_failed === true;
+    const queue = preflight ? browserWork : controls;
+    queue(() => bridge.request(message.method, params, {browserWork: preflight})).then(result => {
+      respond({ok:true,result});
+      if (['capture','resume','cancel','delete_job'].includes(message.method)) poll();
+    },error=>respond({ok:false,error:{message:error.message,code:error.code}}));
   } else {respond({ok:false,error:{message:'不支持的操作'}});}
   return true;
 });

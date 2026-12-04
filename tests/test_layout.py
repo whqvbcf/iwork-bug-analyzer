@@ -11,7 +11,7 @@ class ExistingLayoutTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.service = Service(Path(self.temp.name) / 'workspace')
+        self.service = Service(Path(self.temp.name) / 'workspace', auto_wake=False)
         self.addCleanup(self.service.close)
         result = self.service.capture({'bug_id': '10000002', 'coverage': {'complete': True, 'gaps': []}})
         self.job = self.service.state.get(result['job_id'])

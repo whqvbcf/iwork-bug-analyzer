@@ -32,6 +32,7 @@ export async function autoExpandTicket({passes = 6, waitMs = 250} = {}) {
     catch { controls = []; }
     for (const node of controls) {
       if (!visible(node) || seen.has(node)) continue;
+      if (node.getAttribute?.('title') === '下载文件' || node.getAttribute?.('aria-label') === '下载文件') continue;
       const aria = node.getAttribute?.('aria-expanded');
       const state = node.getAttribute?.('data-state');
       const label = text(node);
@@ -98,7 +99,7 @@ export function enrichTicketClues(snapshot) {
 }
 
 // Intentionally self-contained: Chromium serializes this function for executeScript.
-export function collectTicket(selectors = {}) {
+export function collectTicket(selectors = {}, attachmentNames = []) {
   const defaults = {
     id:'[data-bug-id]', title:'[data-iwork-title]', description:'[data-iwork-description]',
     field:'[data-iwork-field]', comment:'[data-iwork-comment]', attachment:'[data-iwork-attachment]',
@@ -249,6 +250,11 @@ export function collectTicket(selectors = {}) {
     return comment;
   });
   const attachments = evidence('attachment','href');
+  const linkNames = new Set(attachments.map(item => item.name));
+  for (const name of attachmentNames) {
+    if (linkNames.has(name)) continue;
+    attachments.push({id:`page-${name}`, name, url:cleanUrl(location.href), transport:'browser', page_click:true});
+  }
   const images = evidence('image','src');
   const groups = nodes('group').slice(0,100).map(node => {
     const group = {name:text(node)};

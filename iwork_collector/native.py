@@ -4,6 +4,8 @@ import json
 import struct
 import sys
 
+from .service import BrowserHandoffRejected
+
 MAX_MESSAGE = 1024 * 1024
 
 
@@ -49,13 +51,13 @@ def serve(service, source=None, output=None):
                 raise ValueError('请求必须包含对象类型的 params')
             method, params = request.get('method'), request.get('params', {})
             result = service.dispatch(method, params)
-            if method in ('capture', 'resume'):
-                service.kick(result['job_id'])
-            elif method == 'browser_result' and params.get('status') in ('complete', 'failed'):
+            if (method == 'browser_result' and params.get('status') in ('complete', 'failed')
+                  and 'receipt' not in result):
                 service.kick(result['job_id'])
             response = {'id': request.get('id'), 'ok': True, 'result': result}
         except (ValueError, KeyError, OSError, TypeError) as exc:
             from .models import redact
+            code = 'handoff_rejected' if isinstance(exc, BrowserHandoffRejected) else 'collector_error'
             response = {'id': request.get('id') if isinstance(request, dict) else None,
-                        'ok': False, 'error': {'code': 'collector_error', 'message': str(redact(str(exc)))}}
+                        'ok': False, 'error': {'code': code, 'message': str(redact(str(exc)))}}
         write_message(output, response)

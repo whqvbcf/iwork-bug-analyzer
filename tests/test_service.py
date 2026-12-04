@@ -139,7 +139,7 @@ class ServiceTests(unittest.TestCase):
         self.root = Path(self.temp.name) / 'work'
         self.downloads = Path(self.temp.name) / 'Downloads'
         self.downloads.mkdir()
-        self.service = Service(self.root, downloads_root=self.downloads)
+        self.service = Service(self.root, downloads_root=self.downloads, auto_wake=False)
 
     def tearDown(self):
         self.service.close()
@@ -148,6 +148,31 @@ class ServiceTests(unittest.TestCase):
     def snapshot(self, **values):
         return {'bug_id': '123456', 'title': '测试 Bug', 'description': '黑屏复现',
                 'coverage': {'complete': True, 'gaps': []}, **values}
+
+    def test_ticket_button_attachment_reaches_attachment_folder_without_named_group_search(self):
+        name = '车机视频.mp4'
+        url = 'https://iwork.faw.cn/development/project/defect?businessId=1&entityId=123456'
+        snapshot = self.snapshot(url=url, page_tab_id=7, description=f'{name} 见：【日志基地】钉钉群',
+                                 attachments=[{'id': 'video', 'name': name, 'url': url, 'page_click': True}])
+        captured = self.service.capture(snapshot)
+        job_id = captured['job_id']
+        job = self.service.state.get(job_id)
+        self.assertFalse(any(candidate['transport'] == 'dws' and candidate['name'] == name
+                             for candidate in job['candidates']))
+        self.service.dws.search_files = lambda *args, **kwargs: {
+            'candidates': [], 'coverage': {'complete': True}, 'ledger': [], 'gaps': []}
+        self.service.run(job_id)
+        task, = self.service.browser_poll()['tasks']
+        self.assertTrue(task['page_click'])
+        self.assertEqual((task['page_tab_id'], task['page_url']), (7, url))
+        path = self.downloads / task['relative_path']
+        path.parent.mkdir(parents=True)
+        payload = b'\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom'
+        path.write_bytes(payload)
+        self.service.browser_result(task['task_id'], 'complete', download_id=10, path=str(path),
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
+        result = self.service.run(job_id)
+        self.assertEqual((Path(result['folder']) / 'attachments' / name).read_bytes(), payload)
 
     def test_explicit_recapture_retries_failed_exact_group_file_and_extracts_into_same_bug_folder(self):
         name = 'log_E001-10_20260727-020100_20260727170510433.zip'
@@ -319,19 +344,24 @@ class ServiceTests(unittest.TestCase):
         summary = self.service.capture(snapshot)
         self.service.run(summary['job_id'])
         task = self.service.browser_poll()['tasks'][0]
-        self.service.browser_result(task['task_id'], 'started', download_id=1)
-        self.service.browser_result(task['task_id'], 'failed', download_id=1, error='interrupted')
+        self.service.browser_result(task['task_id'], 'started', download_id=1,
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
+        self.service.browser_result(task['task_id'], 'failed', download_id=1, error='interrupted',
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         # The failure worker has not run: the candidate is still waiting.
         result = self.service.capture(snapshot, retry_failed=True)
         self.assertEqual(result['status'], 'captured')
         retried = self.service.state.task_get(task['task_id'])
         self.assertEqual(retried['status'], 'pending')
         self.assertNotIn('download_id', retried)
-        self.service.browser_result(task['task_id'], 'started', download_id=2)
-        path = self.downloads / task['relative_path']
+        task = retried
+        self.service.browser_result(task['task_id'], 'started', download_id=2,
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
+        path = self.downloads / retried['relative_path']
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('recovered payload')
-        self.service.browser_result(task['task_id'], 'complete', download_id=2, path=str(path))
+        self.service.browser_result(task['task_id'], 'complete', download_id=2, path=str(path),
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         self.assertEqual(self.service.run(summary['job_id'])['status'], 'ready')
 
     def test_retry_of_group_source_defers_failed_browser_fallback_until_needed(self):
@@ -353,16 +383,21 @@ class ServiceTests(unittest.TestCase):
         summary = self.service.capture(snapshot)
         self.service.run(summary['job_id'])
         task = self.service.browser_poll()['tasks'][0]
-        self.service.browser_result(task['task_id'], 'started', download_id=1)
-        self.service.browser_result(task['task_id'], 'failed', download_id=1, error='interrupted')
+        self.service.browser_result(task['task_id'], 'started', download_id=1,
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
+        self.service.browser_result(task['task_id'], 'failed', download_id=1, error='interrupted',
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         self.service.run(summary['job_id'])
         # All sources still fail: only the worker may requeue the browser fallback.
         self.service.capture(snapshot, retry_failed=True)
         self.assertEqual(self.service.browser_poll()['tasks'], [])
         self.assertEqual(self.service.run(summary['job_id'])['status'], 'waiting_browser')
         self.assertEqual(len(self.service.browser_poll()['tasks']), 1)
-        self.service.browser_result(task['task_id'], 'started', download_id=2)
-        self.service.browser_result(task['task_id'], 'failed', download_id=2, error='interrupted')
+        task = self.service.browser_poll()['tasks'][0]
+        self.service.browser_result(task['task_id'], 'started', download_id=2,
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
+        self.service.browser_result(task['task_id'], 'failed', download_id=2, error='interrupted',
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         self.service.run(summary['job_id'])
         # Now the group source recovers, so no browser fallback should be queued.
         available = True
@@ -402,22 +437,27 @@ class ServiceTests(unittest.TestCase):
                 with zipfile.ZipFile(path, 'w') as archive:
                     archive.writestr('system.log', 'completed browser archive')
                 if status != 'pending':
-                    self.service.browser_result(task['task_id'], 'started', download_id=1)
+                    self.service.browser_result(task['task_id'], 'started', download_id=1,
+                                                attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
                 if status == 'complete':
-                    self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path))
+                    self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path),
+                                                attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
                 available = True
                 self.service.capture(snapshot, retry_failed=True)
                 if status == 'pending':
-                    self.service.browser_result(task['task_id'], 'started', download_id=1)
+                    self.service.browser_result(task['task_id'], 'started', download_id=1,
+                                                attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
                 if status != 'complete':
-                    self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path))
+                    self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path),
+                                                attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
                 # The completed fallback must be ingested even if the old higher
                 # priority source could recover on a new search.
                 result = self.service.run(summary['job_id'])
                 self.assertEqual(calls, [True, False])
                 self.assertEqual(result['status'], 'ready')
                 self.assertEqual(result['waiting_count'], 0)
-                self.assertEqual((Path(result['folder']) / 'system.log').read_text(), 'completed browser archive')
+                self.assertEqual((Path(result['folder']) / 'attachments/system.log').read_text(),
+                                 'completed browser archive')
 
     def test_local_collect_has_original_names_report_links_and_no_archive(self):
         image = Path(self.temp.name) / '原始日志 #1.txt'
@@ -427,10 +467,12 @@ class ServiceTests(unittest.TestCase):
         result = self.service.run(summary['job_id'])
         folder = Path(result['folder'])
         self.assertEqual(result['status'], 'ready')
-        self.assertTrue((folder / image.name).exists())
+        self.assertEqual((folder / 'attachments' / image.name).read_text(), 'log line\n')
+        self.assertFalse((folder / image.name).exists())
         report = (folder / 'bugreport.md').read_text()
-        self.assertIn('%20%231.txt', report)
-        self.assertTrue((folder / '.iwork/manifest.json').exists())
+        self.assertIn('[attachments/](attachments/)', report)
+        manifest = json.loads((folder / '.iwork/manifest.json').read_text())
+        self.assertEqual(manifest['artifacts'][0]['path'], f'attachments/{image.name}')
         self.assertTrue(image.exists())
 
     def test_browser_roundtrip_and_restart_restore(self):
@@ -443,13 +485,15 @@ class ServiceTests(unittest.TestCase):
         path = self.downloads / task['relative_path']
         path.parent.mkdir(parents=True)
         path.write_text('browser log')
-        self.service.browser_result(task['task_id'], status='started', download_id=45)
+        self.service.browser_result(task['task_id'], status='started', download_id=45,
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         self.service.close()
-        self.service = Service(self.root, downloads_root=self.downloads)
-        self.service.browser_result(task['task_id'], status='complete', download_id=45, path=str(path))
+        self.service = Service(self.root, downloads_root=self.downloads, auto_wake=False)
+        self.service.browser_result(task['task_id'], status='complete', download_id=45, path=str(path),
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         result = self.service.run(summary['job_id'])
         self.assertEqual(result['status'], 'ready')
-        self.assertEqual((Path(result['folder']) / '日志.txt').read_text(), 'browser log')
+        self.assertEqual((Path(result['folder']) / 'attachments/日志.txt').read_text(), 'browser log')
         self.assertFalse(path.exists())
         self.assertEqual(list(self.downloads.iterdir()), [])
 
@@ -470,7 +514,7 @@ class ServiceTests(unittest.TestCase):
             job['folder'] = str(legacy)
             self.service.state.put(job)
         self.service.close()
-        self.service = Service(self.root, downloads_root=self.downloads)
+        self.service = Service(self.root, downloads_root=self.downloads, auto_wake=False)
         expected = self.root / f'bug_{date}_123456'
         for job_id in (first['job_id'], second['job_id']):
             status = self.service.dispatch('status', {'job_id': job_id})
@@ -481,9 +525,10 @@ class ServiceTests(unittest.TestCase):
         path = self.downloads / task['relative_path']
         path.parent.mkdir(parents=True)
         path.write_text('resumed evidence')
-        self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path))
+        self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path),
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         self.assertEqual(self.service.run(second['job_id'])['status'], 'ready')
-        self.assertEqual((expected / '原名.log').read_text(), 'resumed evidence')
+        self.assertEqual((expected / 'attachments/原名.log').read_text(), 'resumed evidence')
 
     def test_startup_cleans_only_empty_managed_download_directories(self):
         managed = self.downloads / 'iwork-collector'
@@ -495,7 +540,7 @@ class ServiceTests(unittest.TestCase):
         other = self.downloads / 'personal'
         other.mkdir()
         self.service.close()
-        self.service = Service(self.root, downloads_root=self.downloads)
+        self.service = Service(self.root, downloads_root=self.downloads, auto_wake=False)
         self.assertFalse(empty.parent.exists())
         self.assertEqual((active / 'log.zip.crdownload').read_bytes(), b'in progress')
         self.assertTrue(other.is_dir())
@@ -510,7 +555,10 @@ class ServiceTests(unittest.TestCase):
         path.write_text('evidence')
         other = path.parent / 'user-file.txt'
         other.write_text('user data')
-        self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path))
+        self.service.browser_result(task['task_id'], 'complete', download_id=1, path=str(path),
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
+        # The receipt only registers the handoff; the worker verifies and cleans up.
+        self.service.run(summary['job_id'])
         self.assertEqual(other.read_text(), 'user data')
         self.assertFalse(path.exists())
 
@@ -585,7 +633,8 @@ class ServiceTests(unittest.TestCase):
         private = Path(self.temp.name) / 'log.txt'
         private.write_text('private')
         with self.assertRaises(ValueError):
-            self.service.browser_result(task['task_id'], status='complete', download_id=2, path=str(private))
+            self.service.browser_result(task['task_id'], status='complete', download_id=2, path=str(private),
+                                        attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
 
     def test_same_snapshot_is_idempotent_and_source_redacts_credentials(self):
         snapshot = self.snapshot(description='地址 https://example.test/log?token=secret')
@@ -603,7 +652,7 @@ class ServiceTests(unittest.TestCase):
             {'name':archive.name,'local_path':str(archive),'transport':'local'}]), trusted=True)
         result = self.service.run(summary['job_id'])
         folder = Path(result['folder'])
-        self.assertTrue((folder/'system.log').exists())
+        self.assertTrue((folder/'attachments/system.log').exists())
         self.assertFalse(list(folder.rglob('*.zip')))
         self.assertTrue(archive.exists())
         manifest = json.loads((folder/'.iwork/manifest.json').read_text())
@@ -616,7 +665,7 @@ class ServiceTests(unittest.TestCase):
             {'name':'log.txt','local_path':str(path),'transport':'local'}]), trusted=True)
         result = self.service.run(summary['job_id'])
         self.assertEqual(result['status'], 'partial')
-        self.assertTrue((Path(result['folder'])/'log.txt').exists())
+        self.assertTrue((Path(result['folder'])/'attachments/log.txt').exists())
         self.assertIn('DWS', ' '.join(result['gaps']))
 
     def test_cancel_creates_honest_report(self):
@@ -659,10 +708,10 @@ class ServiceTests(unittest.TestCase):
         with self.service._bug_lock('123456'):
             again = self.service.capture(self.snapshot(description='刷新后的新描述'))
             resumed = self.service.resume(captured['job_id'])
-            with self.assertRaises(ValueError):
-                self.service.cancel(captured['job_id'])
+            cancelled = self.service.cancel(captured['job_id'])
         self.assertEqual(again['job_id'], captured['job_id'])
         self.assertEqual(resumed['job_id'], captured['job_id'])
+        self.assertEqual(cancelled['status'], 'cancelling')
 
     def test_browser_result_accepts_handoff_while_worker_holds_lock(self):
         captured = self.service.capture(self.snapshot(attachments=[
@@ -674,17 +723,20 @@ class ServiceTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text('evidence')
         with self.service._bug_lock('123456'):
-            result = self.service.browser_result(task['task_id'], 'complete', download_id=7, path=str(target))
+            result = self.service.browser_result(task['task_id'], 'complete', download_id=7, path=str(target),
+                                                 attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         self.assertEqual(result['job_id'], captured['job_id'])
-        self.assertEqual(self.service.state.task_get(task['task_id'])['status'], 'complete')
+        self.assertEqual(self.service.state.task_get(task['task_id'])['status'], 'handoff_pending')
 
     def test_resume_request_during_worker_is_applied_by_next_run(self):
         captured = self.service.capture(self.snapshot(attachments=[
             {'id': 'a1', 'name': '附件.txt', 'url': 'https://example.com/a.txt'}]))
         self.service.run(captured['job_id'])
         task = self.service.state.tasks(captured['job_id'])[0]
-        self.service.browser_result(task['task_id'], 'started', download_id=1)
-        self.service.browser_result(task['task_id'], 'failed', download_id=1, error='interrupted')
+        self.service.browser_result(task['task_id'], 'started', download_id=1,
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
+        self.service.browser_result(task['task_id'], 'failed', download_id=1, error='interrupted',
+                                    attempt_id=task['attempt_id'], workspace_id=task['workspace_id'])
         with self.service._bug_lock('123456'):
             self.service.resume(captured['job_id'])
             self.assertTrue(self.service._pending_request(captured['job_id']).exists())

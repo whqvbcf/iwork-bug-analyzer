@@ -20,7 +20,7 @@ class ProgressTests(unittest.TestCase):
 
     def test_archive_callback_reports_actual_expanded_bytes_and_members(self):
         with tempfile.TemporaryDirectory() as temp:
-            service = Service(Path(temp) / 'workspace')
+            service = Service(Path(temp) / 'workspace', auto_wake=False)
             self.addCleanup(service.close)
             folder = service.workspace.bug_dir('1')
             source = service.workspace.staging_dir('job', 'item') / 'logs.zip'
@@ -34,7 +34,7 @@ class ProgressTests(unittest.TestCase):
     def test_native_summary_reads_live_progress_without_rewriting_report(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / 'workspace'
-            service = Service(root)
+            service = Service(root, auto_wake=False)
             self.addCleanup(service.close)
             captured = service.capture({'bug_id': '1', 'title': 'test', 'description':
                 'logs.zip 见：【日志基地】钉钉群', 'coverage': {'complete': True, 'gaps': []}})
@@ -44,7 +44,7 @@ class ProgressTests(unittest.TestCase):
             report = Path(job['folder']) / 'bugreport.md'
             before = report.stat().st_mtime_ns
             service._progress(job, phase='downloading', name='logs.zip')
-            observer = Service(root)
+            observer = Service(root, auto_wake=False)
             self.addCleanup(observer.close)
             summary = observer.summary(observer.state.get(job['job_id']))
             self.assertEqual(summary['progress']['phase'], 'downloading')

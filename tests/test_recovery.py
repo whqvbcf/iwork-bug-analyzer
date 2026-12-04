@@ -28,7 +28,7 @@ class RecoveryTests(unittest.TestCase):
         atomic_json(self.manifest, dict(result, bug_id='123'))
         self.catalog = self.base / 'recovery-catalog.json'
         self.register()
-        self.service = Service(self.base / 'work', downloads_root=self.base / 'Downloads')
+        self.service = Service(self.base / 'work', downloads_root=self.base / 'Downloads', auto_wake=False)
         self.service.recovery_catalog = self.catalog
         self.addCleanup(self.service.close)
 
@@ -50,7 +50,7 @@ class RecoveryTests(unittest.TestCase):
                        return_value=shutil._ntuple_diskusage(2 * 1024**3, 0, 1024**3 + 65536)):
                 result = self.service.run(captured['job_id'])
         self.assertEqual(result['status'], 'ready')
-        target = Path(result['folder']) / 'logs/device/system.log'
+        target = Path(result['folder']) / 'attachments/logs/device/system.log'
         source = self.cache_folder / 'logs/device/system.log'
         self.assertEqual(target.read_text(), 'verified log data')
         self.assertEqual(target.stat().st_ino, source.stat().st_ino)

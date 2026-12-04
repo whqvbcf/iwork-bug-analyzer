@@ -54,8 +54,12 @@ def discover(snapshot):
             if candidate.get('url'):
                 seen.add(candidate['url'])
             candidates.append(candidate)
+    page_attachment_names = {candidate['name'] for candidate in candidates
+                             if candidate.get('page_click') and candidate['source']['kind'] == 'attachments'}
     for index, item in enumerate(mentions):
         group = item.get('group')
+        if not group and item.get('name') in page_attachment_names:
+            continue
         if not group and len(groups) == 1:
             group = groups[0]
         if not group and len(groups) > 1:

@@ -57,9 +57,18 @@ export function validateNativeResponse(response, id) {
 export function validateDownloadTask(task) {
   if (!task || !/^[A-Za-z0-9_-]+$/.test(task.task_id) || !/^[A-Za-z0-9_-]+$/.test(task.job_id)) throw new Error('下载任务路径无效');
   safeName(task.name);
-  const expected = `iwork-collector/${task.job_id}/${task.task_id}/${task.name}`;
+  let expected;
+  if (task.attempt_id) {
+    if (!/^[A-Za-z0-9_-]+$/.test(task.attempt_id) || !/^[A-Za-z0-9_-]+$/.test(task.workspace_id || '')) throw new Error('下载任务路径无效');
+    expected = `iwork-collector/${task.workspace_id}/${task.job_id}/${task.task_id}/${task.attempt_id}/${task.name}`;
+  } else {
+    expected = `iwork-collector/${task.job_id}/${task.task_id}/${task.name}`;
+  }
   if (task.relative_path !== expected) throw new Error('下载路径与登记路径不一致');
   const url = new URL(task.url);
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('下载链接无效');
+  if (task.page_click && (task.page_fetch || !Number.isInteger(task.page_tab_id) || task.page_tab_id < 0 ||
+    url.origin !== 'https://iwork.faw.cn' || url.pathname !== '/development/project/defect' ||
+    !url.searchParams.get('entityId') || task.page_url !== task.url)) throw new Error('附件工单页面无效');
   return task;
 }
