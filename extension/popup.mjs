@@ -7,7 +7,6 @@ import { createTaskPanel } from './lib/task-panel.mjs';
 
 const $=id=>document.getElementById(id);
 const panel=createTaskPanel();
-let autoCaptureStarted=false;
 let online=false;
 let workspaceId;
 let jobView = 'default';
@@ -195,13 +194,7 @@ async function action(name,work) {
   try{await running;}catch(error){notice(error.message);}
   render();
 }
-$('capture').addEventListener('click',async()=>{
-  const running=panel.capture(()=>captureCurrentTab());
-  notice('正在准备采集当前 Bug…');
-  render();
-  try{await running;}catch(error){notice(error.message);}
-  render();
-});
+$('capture').addEventListener('click',()=>action('capture',captureCurrentTab));
 $('refresh').addEventListener('click',()=>action('refresh',()=>{
   call({action:'poll'}).catch(()=>{});
   return refresh();
@@ -304,16 +297,10 @@ for(const [id,method,extra] of [['open-report','open',{kind:'report'}],['open-fo
   }));
 }
 await refresh();
-// Opening the extension on an iWork ticket performs the one-time page action for the
-// user: expand lazy sections, wait for their SPA content, capture, and start the local
-// worker. The button remains available for retry when the page is still loading.
-async function readCurrentSnapshot({silent=false}={}) {
-  if(!silent)notice('正在自动展开详情并读取当前页面…');
+async function readCurrentSnapshot() {
+  notice('正在展开详情并读取当前页面…');
   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
   if(!tab?.id||!/^https?:/.test(tab.url || ''))throw new Error('请先打开 HTTP 或 HTTPS 的问题详情页');
-  if(!/iwork|(?:bugs?|tickets?|issues?|defect)/iu.test(tab.url || '')) {
-    if(silent)return null;
-  }
   const {selectors={}}=await chrome.storage.local.get('selectors');
   await chrome.scripting.executeScript({target:{tabId:tab.id},func:autoExpandTicket,args:[{passes:8,waitMs:300}]});
   let capture;
@@ -338,19 +325,15 @@ async function readCurrentSnapshot({silent=false}={}) {
   snapshot.page_tab_id = tab.id;
   return snapshot;
 }
-async function captureCurrentTab({silent=false}={}) {
+async function captureCurrentTab() {
   const workspace = workspaceId;
-  const snapshot = await readCurrentSnapshot({silent});
-  if (!snapshot) return null;
-  const result = await native('capture', {snapshot, automatic:silent, prompt_existing:true, workspace_id:workspace});
-  if (!result) {
-    if (silent && !panel.isBusy('capture')) notice(`Bug ${snapshot.bug_id} · 任务已删除。重测请点击「采集当前 Bug」。`);
-    return null;
-  }
+  const snapshot = await readCurrentSnapshot();
+  const result = await native('capture', {snapshot, prompt_existing:true, workspace_id:workspace});
+  if (!result) return null;
   if (result.outcome === 'existing_job') {
-    return silent ? null : handleExistingCapture(result.job, snapshot, result.workspace_id);
+    return handleExistingCapture(result.job, snapshot, result.workspace_id);
   }
-  if (!silent) notice('采集任务已登记。');
+  notice('采集任务已登记。');
   await refresh(true);
   return result;
 }
@@ -405,13 +388,6 @@ $('refresh-sources').addEventListener('click',()=>action('refresh-sources',async
   } else notice(outcomeText(result));
   return result.job;
 }));
-setTimeout(()=>{
-  if(autoCaptureStarted)return;
-  autoCaptureStarted=true;
-  panel.capture(()=>captureCurrentTab({silent:true}),{silent:true}).catch(error=>{
-    if(error?.message && !panel.isBusy('capture'))notice(error.message);
-  });
-},0);
 setInterval(()=>refresh(true),2000);
 setInterval(()=>{
   const {job}=panel.view();

@@ -5,7 +5,6 @@ import { jobRows } from './progress.mjs';
 // response never steals a selection the user changed while it was in flight.
 export function createTaskPanel() {
   let jobs = [], selected = '', refreshing = false;
-  let automaticCapture;
   const busy = new Set();
   const panel = {
     isBusy: name => busy.has(name),
@@ -30,22 +29,6 @@ export function createTaskPanel() {
         if (result?.job_id && selected === start) selected = result.job_id;
         return result;
       } finally {busy.delete(name);}
-    },
-    async capture(work, {silent = false} = {}) {
-      if (silent) {
-        if (automaticCapture || busy.has('capture')) return undefined;
-        automaticCapture = Promise.resolve().then(work);
-        try { return await automaticCapture; } finally { automaticCapture = undefined; }
-      }
-      if (busy.has('capture')) return undefined;
-      const start = panel.view().selectedId;
-      busy.add('capture');
-      try {
-        await automaticCapture?.catch(() => {});
-        const result = await work();
-        if (result?.job_id && selected === start) selected = result.job_id;
-        return result;
-      } finally {busy.delete('capture');}
     },
   };
   return panel;
