@@ -292,6 +292,13 @@ def render(job, manifest):
         else:
             lines.append('本次没有取得时间线；是否完整见采集范围。')
     lines += ['', *_material_lines(manifest, include_media=not inline_media)]
+    published_paths = {artifact['path'] for artifact in manifest['artifacts']}
+    unexpanded = [archive for archive in manifest.get('archives', []) if archive.get('fallback_path') in published_paths]
+    if unexpanded:
+        lines += ['', '### 已保存的日志原包（未解压）', '']
+        for archive in unexpanded:
+            path = quote(archive['fallback_path'], safe='/')
+            lines.append(f"- [{_cell(archive['name'])}]({path})；解压失败：{_cell(archive['extraction_error'])}")
     if _retained_files(job):
         lines += ['', '### 已下载、待处理的文件', '', '暂存文件尚未完成解压与入库校验，重试将优先复用：', '']
         for entry in _retained_files(job):

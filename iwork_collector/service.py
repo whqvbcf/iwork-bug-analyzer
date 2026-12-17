@@ -423,8 +423,11 @@ class Service:
 
     def _processing_gaps(self, job):
         gaps = [gap for image in job.get('images', []) for gap in image.get('gaps', [])]
-        gaps += ['原包清理或解压尚未完成：' + archive['name']
-                 for archive in job.get('archives', []) if not archive.get('deleted')]
+        for archive in job.get('archives', []):
+            if archive.get('fallback_path'):
+                gaps.append(f"解压失败，已保存原包：{archive['fallback_path']}（{archive['extraction_error']}）")
+            elif not archive.get('deleted'):
+                gaps.append('原包清理或解压尚未完成：' + archive['name'])
         return list(dict.fromkeys(gaps))
 
     def _check_evidence(self, job):
@@ -789,11 +792,11 @@ class Service:
                     failed = True
             for archive in job['archives']:
                 if archive['sha256'] in entry.get('archive_hashes', []):
-                    archive['deleted'] = not failed
+                    archive['deleted'] = not failed and not archive.get('fallback_path')
             if not failed:
                 del job['ingestions'][identity]
 
-    def _ingest(self, job, candidate, path, name):
+    def _ingest(self, job, candidate, path, name, *, keep_failed_archive=False):
         self._check_cancel(job['job_id'])
         path, name = Path(path), validate_name(name)
         self._progress(job, phase='verifying', name=name)
@@ -847,6 +850,21 @@ class Service:
             result = process_file(self.workspace, folder, processing, name, key(candidate['id']),
                                   limits=self.config.get('archive_limits'),
                                   progress=lambda data: self._progress(job, name=name, **data))
+        log_archive = source.get('mode') != 'parsed-member' and (
+            keep_failed_archive or re.match(r'^log[_.-]', name, re.I))
+        if result.get('extraction_error') and log_archive:
+            self._check_cancel(job['job_id'])
+            try:
+                artifact = self.workspace.publish(Path(job['folder']), processing, name, key(candidate['id']),
+                                                  staged_sha256=digest)
+            except (OSError, ValueError) as error:
+                result['gaps'].append(f'原包入库失败，仍保留在暂存区：{name}（{error}）')
+            else:
+                message = str(redact(result['extraction_error']))
+                result['archives'][0].update(fallback_path=artifact['path'], extraction_error=message)
+                result['artifacts'] = [artifact]
+                result['gaps'] = [f"解压失败，已保存原包：{artifact['path']}（{message}）"]
+                parent_text = ''
         for artifact in result['artifacts']:
             if parent_text:
                 artifact['path'] = (parent / artifact['path']).as_posix()
@@ -987,7 +1005,7 @@ class Service:
                 raise ValueError('Invalid retained DWS file path')
             if child.get('sha256') and sha256_file(path) != child['sha256']:
                 raise ValueError('已下载文件内容已改变，保留暂存文件供核对')
-            self._ingest(job, child, path, child['name'])
+            self._ingest(job, child, path, child['name'], keep_failed_archive=True)
         if parsed_members:
             candidate['acquisition_mode'] = 'parsed-members'
         candidate['state'] = 'done'

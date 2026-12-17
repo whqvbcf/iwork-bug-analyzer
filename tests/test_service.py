@@ -72,14 +72,17 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(all(not path.exists() for path in copies))
         self.assertNotIn('暂存路径', (Path(result['folder']) / 'bugreport.md').read_text())
 
-    def test_processing_failure_does_not_download_same_target_through_fallback(self):
+    def test_group_archive_over_expansion_budget_is_published_without_redownloading(self):
         calls = []
+        downloaded = {}
         self.service.config['archive_limits'] = {'max_expanded_size': 3}
         def search(group, name, start, end, directory, **options):
             calls.append(options['prefer_chat'])
-            with zipfile.ZipFile(directory / name, 'w') as archive:
+            path = directory / name
+            with zipfile.ZipFile(path, 'w') as archive:
                 archive.writestr('system.log', 'actual logs')
-            return {'candidates': [{'name': name, 'local_path': str(directory / name)}],
+            downloaded.update(path=path, digest=sha256_file(path))
+            return {'candidates': [{'name': name, 'local_path': str(path)}],
                     'coverage': {'complete': True}, 'ledger': [], 'gaps': []}
         self.service.dws.search_files = search
         captured = self.service.capture(self.snapshot(description='log.zip 见：【日志基地】钉钉群',
@@ -87,14 +90,76 @@ class ServiceTests(unittest.TestCase):
         first = self.service.run(captured['job_id'])
         self.assertEqual(first['status'], 'partial')
         self.assertEqual(calls, [True])
-        self.service.run(captured['job_id'])
-        self.assertEqual(calls, [True])
-        self.service.config['archive_limits'] = {'max_expanded_size': 100}
+        folder = Path(first['folder'])
+        self.assertEqual(sha256_file(folder / 'log.zip'), downloaded['digest'])
+        self.assertFalse(downloaded['path'].exists())
+        self.assertFalse((folder / 'system.log').exists())
+        manifest = json.loads((folder / '.iwork/manifest.json').read_text())
+        self.assertFalse(manifest['archives'][0]['deleted'])
+        self.assertEqual(manifest['archives'][0]['fallback_path'], 'log.zip')
+        self.assertEqual(manifest['retained_files'], [])
+        self.assertIn('[log.zip](log.zip)；解压失败', (folder / 'bugreport.md').read_text())
         self.service.resume(captured['job_id'])
         result = self.service.run(captured['job_id'])
-        self.assertEqual(result['status'], 'ready')
+        self.assertEqual(result['status'], 'partial')
         self.assertEqual(calls, [True])
         self.assertEqual(self.service.state.get(captured['job_id']).get('ingestions'), {})
+
+    def test_retry_publishes_staged_log_when_nested_expansion_collides(self):
+        name = 'log_E001-10_20261209-130939_20261211095708620.zip'
+        captured = self.service.capture(self.snapshot(description=f'{name} 见：【日志基地】钉钉群'))
+        job = self.service.state.get(captured['job_id'])
+        candidate = job['candidates'][0]
+        staged = self.service._stage(job, candidate) / name
+        nested = io.BytesIO()
+        with zipfile.ZipFile(nested, 'w') as archive:
+            archive.writestr('system.log', 'nested evidence')
+        with zipfile.ZipFile(staged, 'w') as archive:
+            archive.writestr('system.log', 'top-level evidence')
+            archive.writestr('nested.zip', nested.getvalue())
+        original = staged.read_bytes()
+        candidate.update(state='failed', downloaded_files=[{'id': candidate['id'] + '-0', 'name': name,
+            'local_path': str(staged), 'sha256': sha256_file(staged), 'parent_candidate_id': candidate['id']}])
+        self.service.state.put(job)
+        self.service.resume(job['job_id'])
+        with patch.object(self.service.dws, 'search_files', side_effect=AssertionError('must reuse local ZIP')):
+            result = self.service.run(job['job_id'])
+        folder = Path(result['folder'])
+        self.assertEqual((folder / name).read_bytes(), original)
+        self.assertFalse(staged.exists())
+        self.assertFalse((folder / name.removesuffix('.zip')).exists())
+        self.assertFalse((folder / 'system.log').exists())
+        self.assertTrue(any('Nested archive output conflicts' in gap for gap in result['gaps']))
+
+    def test_failed_log_archive_publication_keeps_staging_and_does_not_overwrite(self):
+        name = 'log.zip'
+        captured = self.service.capture(self.snapshot(description=f'{name} 见：【日志基地】钉钉群'))
+        job = self.service.state.get(captured['job_id'])
+        folder = Path(job['folder'])
+        existing = folder / name
+        existing.write_bytes(b'other evidence')
+        staged = self.service._stage(job, job['candidates'][0]) / name
+        with zipfile.ZipFile(staged, 'w') as archive:
+            archive.writestr('system.log', 'test log')
+        digest = sha256_file(staged)
+        self.service.config['archive_limits'] = {'max_expanded_size': 3}
+        self.service.dws.search_files = unittest.mock.Mock(return_value={
+            'candidates': [{'name': name, 'local_path': str(staged)}],
+            'coverage': {'complete': True}, 'ledger': [], 'gaps': []})
+        with patch.object(self.service.workspace, 'publish', side_effect=PermissionError('read-only directory')):
+            result = self.service.run(job['job_id'])
+        self.assertTrue(any('原包入库失败，仍保留在暂存区' in gap for gap in result['gaps']))
+        self.assertEqual(sha256_file(staged), digest)
+        self.service.resume(job['job_id'])
+        self.service.run(job['job_id'])
+        self.service.dws.search_files.assert_called_once()
+        self.assertEqual(existing.read_bytes(), b'other evidence')
+        self.assertFalse(staged.exists())
+        manifest = json.loads((folder / '.iwork/manifest.json').read_text())
+        saved = manifest['archives'][0]['fallback_path']
+        self.assertTrue(saved.startswith('files/'))
+        self.assertEqual(sha256_file(folder / saved), digest)
+        self.assertIn(f'[{name}]({saved})；解压失败', (folder / 'bugreport.md').read_text())
 
     def test_low_disk_fails_before_creating_processing_copy(self):
         captured = self.service.capture(self.snapshot())

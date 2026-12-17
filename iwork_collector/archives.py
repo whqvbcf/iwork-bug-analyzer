@@ -365,6 +365,20 @@ class _Extractor:
         self.scratch = scratch
         self.records = []
 
+    def _same_file_contents(self, left: Path, right: Path) -> bool:
+        if any(path.is_symlink() or not path.is_file() for path in (left, right)):
+            return False
+        if left.stat().st_size != right.stat().st_size:
+            return False
+        with left.open('rb') as left_stream, right.open('rb') as right_stream:
+            while True:
+                self.budget.check()
+                chunk = left_stream.read(1024 * 1024)
+                if chunk != right_stream.read(1024 * 1024):
+                    return False
+                if not chunk:
+                    return True
+
     def expand(self, path: Path, name: str, depth: int = 1, lineage: str = '') -> Path:
         self.budget.check()
         kind = _kind(path, name)
@@ -460,7 +474,8 @@ class _Extractor:
             expanded = self.expand(member_path, member_path.name, depth + 1, name)
             if expanded != member_path:
                 destination = member_path.parent / expanded.name
-                if destination != member_path and destination.exists():
+                if (destination != member_path and destination.exists()
+                        and not self._same_file_contents(expanded, destination)):
                     raise ArchiveError('Nested archive output conflicts with another member')
                 member_path.unlink()
                 os.replace(expanded, destination)
@@ -546,5 +561,6 @@ def process_file(workspace: Workspace, folder: Path, path: Path,
             result['artifacts'] = []
             result['archives'] = extractor.records or [
                 {'name': original_name, 'sha256': original_digest, 'deleted': False, 'members': []}]
+            result['extraction_error'] = str(error) or type(error).__name__
             result['gaps'].append(f'归档处理失败，原包保留在暂存区：{original_name}（{error}）')
     return result

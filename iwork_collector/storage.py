@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -161,17 +162,32 @@ class Workspace:
             if equivalent(destination):
                 return destination, True
 
-    def publish(self, folder: Path, source: Path, original_name: str, source_key: str) -> dict:
+    def publish(self, folder: Path, source: Path, original_name: str, source_key: str, *, staged_sha256=None) -> dict:
         source = Path(source)
         if source.is_symlink() or not source.is_file():
             raise ValueError('Evidence source must be a regular file')
+        if staged_sha256 is not None:
+            source = self._safe(source)
+            if not source.is_relative_to(self.root / '.iwork/staging'):
+                raise ValueError('Evidence link source must be in staging')
         digest = sha256_file(source)
+        if staged_sha256 is not None and digest != staged_sha256:
+            raise ValueError('Evidence changed before publication')
         with self._lock():
             destination, reused = self._destination(
                 folder, original_name, source_key,
                 lambda p: p.is_file() and sha256_file(p) == digest)
             if not reused:
                 destination.parent.mkdir(parents=True, exist_ok=True)
+            linked = False
+            if not reused and staged_sha256 is not None:
+                try:
+                    os.link(source, destination, follow_symlinks=False)
+                    linked = True
+                except OSError as error:
+                    if error.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP):
+                        raise
+            if not reused and not linked:
                 fd, temporary = tempfile.mkstemp(prefix='.publish-', dir=destination.parent)
                 try:
                     with os.fdopen(fd, 'wb') as output, source.open('rb') as input_file:

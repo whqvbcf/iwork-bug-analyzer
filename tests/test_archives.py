@@ -228,11 +228,23 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse((expected.parent / 'AND_0000_20261028_154315_1640_8c542b81.log').exists())
         self.assertFalse(path.exists())
 
+    def test_nested_gzip_with_identical_output_publishes_one_file(self):
+        member_name = 'logs/linux/journal_text/log.txt'
+        content = b'journal log'
+        path, result = self.process('bundle.zip', zip_bytes([
+            (member_name, content), (f'{member_name}.gz', gzip.compress(content))]))
+        published_path = f'bundle/{member_name}'
+        self.assertEqual(result['gaps'], [])
+        self.assertEqual([artifact['path'] for artifact in result['artifacts']], [published_path])
+        self.assertEqual((self.folder / published_path).read_bytes(), content)
+        self.assertFalse((self.folder / f'{published_path}.gz').exists())
+        self.assertFalse(path.exists())
+
     def test_nested_derived_name_conflict_does_not_overwrite_member(self):
         path, result = self.process('conflict.zip', zip_bytes([
-            ('inner.zip', zip_bytes([('a', b'x')])), ('a', b'user')]))
+            ('inner.zip', zip_bytes([('a', b'log!')])), ('a', b'user')]))
         self.assertTrue(path.exists())
-        self.assertTrue(result['gaps'])
+        self.assertEqual(result['extraction_error'], 'Nested archive output conflicts with another member')
         self.assertEqual(result['artifacts'], [])
         self.assertFalse((self.folder / 'conflict').exists())
 
