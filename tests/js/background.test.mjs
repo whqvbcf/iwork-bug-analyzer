@@ -8,9 +8,10 @@ const event={addListener(){}};
 const actionEvent={addListener(value){this.listener=value;}};
 const activatedEvent={addListener(value){this.listener=value;}};
 const updatedEvent={addListener(value){this.listener=value;}};
-const sidePanel={opened:[],closed:[],options:[],behaviors:[],open(options){this.opened.push(options);return Promise.resolve();},
+const sidePanel={opened:[],closed:[],options:[],behaviors:[],tabState:{},open(options){this.opened.push(options);return Promise.resolve();},
   close(options){this.closed.push(options);return Promise.resolve();},
-  setOptions(options){this.options.push(options);return Promise.resolve();},
+  setOptions(options){this.options.push(options);if(options.tabId!=null&&options.enabled!=null)this.tabState[options.tabId]=options.enabled;return Promise.resolve();},
+  async getOptions({tabId}={}){return {enabled:this.tabState[tabId]??true,path:'popup.html'};},
   setPanelBehavior(options){this.behaviors.push(options);return Promise.resolve();}};
 let releaseSessionWrite;
 const session={value:{},setCalls:[],set(value){
@@ -19,6 +20,7 @@ const session={value:{},setCalls:[],set(value){
 },async get(){return structuredClone(this.value);},async remove(key){delete this.value[key];}};
 globalThis.chrome={
   runtime:{id:'test-extension',getURL:path=>'chrome-extension://test-extension/'+path,
+    getManifest:()=>({side_panel:{default_path:'popup.html'}}),
     onInstalled:event,onStartup:event,onMessage:{addListener(value){listener=value;}},
     sendNativeMessage:async(host,request)=>({id:request.id,ok:true,result:{version:'1.0.0'}})},
   alarms:{onAlarm:event,create:async()=>{}},downloads:{onChanged:event},
@@ -43,14 +45,31 @@ test('tab activation and URL navigation dismiss the side panel and clear its tic
   activatedEvent.listener({tabId:10,windowId:2});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(chrome.storage.session.value.activeTicketTab,undefined);
-  assert.deepEqual(chrome.sidePanel.options.slice(-2),[{tabId:9,enabled:false},{tabId:10,enabled:true}]);
+  assert.deepEqual(chrome.sidePanel.options.at(-1),{tabId:9,enabled:false});
   assert.deepEqual(chrome.sidePanel.closed.at(-1),{tabId:9});
   chrome.storage.session.value.activeTicketTab={tabId:9,windowId:2,url:'https://iwork.faw.cn/bug/1'};
   updatedEvent.listener(9,{url:'https://iwork.faw.cn/bug/2'},{id:9,windowId:2});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(chrome.storage.session.value.activeTicketTab,undefined);
-  assert.deepEqual(chrome.sidePanel.options.slice(-2),[{tabId:9,enabled:false},{tabId:9,enabled:true}]);
+  assert.deepEqual(chrome.sidePanel.options.at(-1),{tabId:9,path:'popup.html',enabled:true});
   assert.deepEqual(chrome.sidePanel.closed.at(-1),{tabId:9});
+});
+
+test('returning to a dismissed ticket tab re-enables its panel with an explicit path',async()=>{
+  const opening=actionEvent.listener({id:9,windowId:2,url:'https://iwork.faw.cn/bug/1'});
+  await new Promise(resolve=>setImmediate(resolve));
+  releaseSessionWrite();
+  await opening;
+  activatedEvent.listener({tabId:10,windowId:2});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(chrome.sidePanel.options.at(-1),{tabId:9,enabled:false});
+  activatedEvent.listener({tabId:9,windowId:2});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(chrome.sidePanel.options.at(-1),{tabId:9,path:'popup.html',enabled:true});
+  const count=chrome.sidePanel.options.length;
+  activatedEvent.listener({tabId:11,windowId:2});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(chrome.sidePanel.options.length,count);
 });
 
 test('resets remembered automatic toolbar behavior so action clicks reach the tab-scoped opener',()=>{

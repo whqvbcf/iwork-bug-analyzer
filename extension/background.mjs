@@ -35,6 +35,15 @@ function bindAndOpenTicket(tab) {
 }
 chrome.action.onClicked.addListener(tab=>bindAndOpenTicket(tab));
 
+async function ensurePanelEnabled(tabId) {
+  if (!chrome.sidePanel?.getOptions) return;
+  const options=await chrome.sidePanel.getOptions({tabId}).catch(()=>null);
+  // Enabling must carry an explicit path; a pathless enable leaves the tab
+  // with an unusable panel entry. Only touch tabs we actually disabled.
+  if (options?.enabled === false) {
+    await chrome.sidePanel.setOptions({tabId, path:chrome.runtime.getManifest().side_panel.default_path, enabled:true}).catch(()=>{});
+  }
+}
 function dismissPanelForTab(tabId, navigation=false) {
   const revision=panelActionRevision;
   return queuePanel(async()=>{
@@ -47,7 +56,10 @@ function dismissPanelForTab(tabId, navigation=false) {
   } catch {
     sessionReadable=false;
   }
-  if (!navigation && sessionReadable && (!activeTicketTab || activeTicketTab.tabId === tabId)) return;
+  if (!navigation && sessionReadable && (!activeTicketTab || activeTicketTab.tabId === tabId)) {
+    await ensurePanelEnabled(tabId);
+    return;
+  }
   const panelTabId = navigation ? tabId : (activeTicketTab?.tabId ?? tabId);
   if (navigation && sessionReadable && activeTicketTab?.tabId && activeTicketTab.tabId !== tabId) return;
   await chrome.storage.session.remove('activeTicketTab').catch(()=>{});
@@ -58,7 +70,7 @@ function dismissPanelForTab(tabId, navigation=false) {
   }
   // Keep the active tab eligible for the next toolbar click. Enabling a panel
   // does not open it, so the next click remains the only open gesture.
-  await chrome.sidePanel.setOptions({tabId, enabled:true}).catch(()=>{});
+  await ensurePanelEnabled(tabId);
   });
 }
 chrome.tabs.onActivated?.addListener(({tabId})=>dismissPanelForTab(tabId));
