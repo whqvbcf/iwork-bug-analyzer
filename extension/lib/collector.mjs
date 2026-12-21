@@ -90,7 +90,7 @@ function fallbackFileMentions(value) {
 }
 
 export function enrichTicketClues(snapshot) {
-  const text = [snapshot.description, ...(snapshot.comments || []).map(item=>item.text)].filter(Boolean).join('\n');
+  const text = String(snapshot.description || '');
   snapshot.groups = (snapshot.groups || []).filter(group=>!/^log_[A-Za-z0-9][A-Za-z0-9._-]*$/i.test(group.name));
   snapshot.file_mentions ||= [];
   for (const group of fallbackGroups(text)) if (!snapshot.groups.some(item=>item.name===group.name)) snapshot.groups.push(group);
@@ -268,7 +268,8 @@ export function collectTicket(selectors = {}, attachmentNames = []) {
     for (const key of ['group','target_id']) {const value=node.getAttribute(`data-${key.replace('_','-')}`);if(value) mention[key]=redact(value);}
     return mention;
   }).filter(mention=>mention.name);
-  for (const mention of parseFileMentions(visibleBody)) if (!file_mentions.some(item => item.name === mention.name)) file_mentions.push(mention);
+  const fileClueText = [selectedDescription, factDescription, facts['视频/日志信息']].filter(Boolean).join('\n');
+  for (const mention of parseFileMentions(fileClueText)) if (!file_mentions.some(item => item.name === mention.name)) file_mentions.push(mention);
   if (!attachments.length) gaps.push('未发现可见附件；如有附件请配置选择器或展开后重试');
   for (const kind of ['comment','attachment','image','group','mention','field']) {
     const limit=['group','mention','field'].includes(kind)?100:500;

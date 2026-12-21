@@ -615,22 +615,59 @@ class Service:
         return self.summary(job)
 
     def _repair_log_sources(self, job):
-        """Rebuild only the failed legacy tasks that mistook a log ID for a group."""
+        """Repair obsolete DWS tasks after filename clue rules have changed."""
         old = [candidate for candidate in job['candidates'] if candidate['transport'] == 'dws']
-        if not old or any(candidate.get('name') or candidate['state'] not in ('failed', 'pending') for candidate in old):
-            return
-        if not any(isinstance(candidate.get('group'), dict) and
-                   LOG_ID.fullmatch(candidate['group'].get('name', '')) for candidate in old):
-            return
         fresh, _ = discover(job['snapshot'])
         replacement = [candidate for candidate in fresh if candidate['transport'] == 'dws']
-        if not any(candidate.get('name') for candidate in replacement):
-            return
-        retired = {candidate['id'] for candidate in old}
+        changed = False
+        fresh_url_ids = {candidate['id'] for candidate in fresh if candidate.get('source', {}).get('kind') == 'text_url'}
+        retired_url_candidates = [candidate for candidate in job['candidates']
+                        if candidate.get('transport') == 'http'
+                        and candidate.get('source', {}).get('kind') == 'text_url'
+                        and candidate['state'] in ('failed', 'pending')
+                        and candidate['id'] not in fresh_url_ids]
+        retired_urls = {candidate['id']: candidate.get('url') for candidate in retired_url_candidates}
+        if retired_urls:
+            job['candidates'] = [candidate for candidate in job['candidates'] if candidate['id'] not in retired_urls]
+            job['attempts'] = [attempt for attempt in job.get('attempts', [])
+                               if attempt.get('candidate') not in retired_urls]
+            failure_texts = {candidate.get('failure_message', '') for candidate in retired_url_candidates}
+            job['gaps'] = [gap for gap in job.get('gaps', []) if
+                           not any(url and url in gap for url in retired_urls.values())
+                           and not any(error and (gap == ':' + error or gap.endswith('：' + error))
+                                       for error in failure_texts)]
+            changed = True
+        if not old:
+            if changed:
+                job['source_candidate_ids'] = [candidate['id'] for candidate in fresh]
+            return changed or None
+        legacy_group_ids = {candidate['id'] for candidate in old if
+            not candidate.get('name') and isinstance(candidate.get('group'), dict) and
+            LOG_ID.fullmatch(candidate['group'].get('name', ''))}
+        if (legacy_group_ids and all(not candidate.get('name') and candidate['state'] in ('failed', 'pending')
+                                     for candidate in old)
+                and any(candidate.get('name') for candidate in replacement)):
+            retired = {candidate['id'] for candidate in old}
+            job['candidates'] = [candidate for candidate in job['candidates'] if candidate['id'] not in retired]
+            job['candidates'].extend(dict(candidate, state='pending') for candidate in replacement)
+            job['attempts'] = [attempt for attempt in job['attempts'] if attempt['candidate'] not in retired]
+            job['source_candidate_ids'] = [candidate['id'] for candidate in fresh]
+            return True
+
+        fresh_targets = {candidate['target_id'] for candidate in replacement}
+        completed_targets = {candidate['target_id'] for candidate in job['candidates']
+                             if candidate['state'] == 'done'}
+        retired = {candidate['id'] for candidate in old if candidate['state'] in ('failed', 'pending') and
+                   (candidate['target_id'] not in fresh_targets or candidate['target_id'] in completed_targets)}
+        if not retired:
+            if changed:
+                job['source_candidate_ids'] = [candidate['id'] for candidate in fresh]
+            return changed or None
+        retired_names = {candidate.get('name') for candidate in old if candidate['id'] in retired and candidate.get('name')}
         job['candidates'] = [candidate for candidate in job['candidates'] if candidate['id'] not in retired]
-        job['candidates'].extend(dict(candidate, state='pending') for candidate in replacement)
         job['source_candidate_ids'] = [candidate['id'] for candidate in fresh]
-        job['attempts'] = [attempt for attempt in job['attempts'] if attempt['candidate'] not in retired]
+        job['gaps'] = [gap for gap in job.get('gaps', []) if not any(name in gap for name in retired_names)
+                       or not any(reason in gap for reason in ('群消息路径尚未取得原文件', '钉钉来源未取得可核验文件'))]
         return True
 
     def _refresh_runtime_sources(self, job, snapshot, unfinished_only=False):

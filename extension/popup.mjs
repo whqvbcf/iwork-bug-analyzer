@@ -529,8 +529,17 @@ for(const [id,method,extra] of [['open-report','open',{kind:'report'}],['open-fo
 await refresh();
 async function readCurrentSnapshot() {
   notice('正在展开详情并读取当前页面…');
-  const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
-  if(!tab?.id||!/^https?:/.test(tab.url || ''))throw new Error('请先打开 HTTP 或 HTTPS 的问题详情页');
+  let tab;
+  const {activeTicketTab} = await chrome.storage.session.get('activeTicketTab').catch(() => ({}));
+  if (activeTicketTab?.tabId != null) {
+    tab = await chrome.tabs.get(activeTicketTab.tabId).catch(() => undefined);
+  }
+  if (!tab?.id || !/^https?:\/\//i.test(tab.url || '')) {
+    [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
+  }
+  if (!tab?.id || !/^https?:\/\//i.test(tab.url || '')) {
+    throw new Error('找不到当前浏览器窗口中的网页标签。请先切到已登录的 iWork 工单，再点击「采集当前工单」。');
+  }
   const executeInTicket = options => chrome.scripting.executeScript({target:{tabId:tab.id},...options}).catch(error => {
     if (/cannot access|host permission|not allowed|permission/i.test(error.message)) {
       throw new Error('Chrome 尚未授权扩展读取当前工单。请在当前工单标签页点击工具栏中的扩展图标，再回到面板重试。');

@@ -3,6 +3,7 @@
 import hashlib
 import re
 from collections import OrderedDict
+from urllib.parse import parse_qs, urlsplit
 
 from .models import URL
 
@@ -10,6 +11,28 @@ FILE = re.compile(r'[^\s/\\<>"：:，、。；（）\[\]]+\.(?:tar\.gz|tgz|zip|7
 LOG_ID = re.compile(r'(?<!\w)log_[A-Za-z0-9][A-Za-z0-9._-]*', re.I)
 GROUP = re.compile(r'(?:钉钉群|日志群|讨论群|群名)\s*[：:]\s*[“"「]?([^\s，。；“”"「」]+?群)(?=[\s，。；”"」]|$)')
 BRACKET_GROUP = re.compile(r'(?:见|来自)\s*[：:]?\s*[【\[「“]([^】\]」”\n]+)[】\]」”]\s*(?:钉钉)?群?', re.U)
+DOWNLOAD_SUFFIX = re.compile(r'\.(?:zip|7z|rar|tar(?:\.gz)?|tgz|gz|log|txt|trace|perfetto-trace|mp4|png|jpe?g)(?:\.\d{3})?$', re.I)
+
+
+def _clean_url(value):
+    value = str(value or '').rstrip('.,;!?，。；！？)]}>）】」》')
+    while value.endswith('(') or value.endswith('（'):
+        value = value[:-1]
+    return value
+
+
+def _is_direct_file_url(value):
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            return False
+        if DOWNLOAD_SUFFIX.search(parsed.path):
+            return True
+        query = parse_qs(parsed.query)
+        return any(DOWNLOAD_SUFFIX.search(name) for key in ('filename', 'fileName', 'name', 'file')
+                   for name in query.get(key, []))
+    except (ValueError, UnicodeError):
+        return False
 
 
 def key(value):
@@ -18,8 +41,10 @@ def key(value):
 
 def discover(snapshot):
     candidates, gaps, seen = [], [], set()
-    texts = ([snapshot.get('description', '')]
-             + [c.get('text', '') for c in snapshot.get('comments', [])]
+    description = str(snapshot.get('description', '') or '')
+    comments = [str(c.get('text', '') or '') for c in snapshot.get('comments', [])]
+    texts = ([description]
+             + comments
              + [c.get('text', '') for c in snapshot.get('timeline', [])])
     # Older browser captures treated the next line after “日志群：” as a
     # group name even when it was the explicitly written log identifier.
@@ -31,16 +56,21 @@ def discover(snapshot):
             name = name.strip()
             if not any(g.get('name') == name for g in groups):
                 groups.append({'name': name})
-    mentions = list(snapshot.get('file_mentions', []))
+    # Legacy captures may have populated file_mentions from the whole page,
+    # including comments. Do not turn comment-only log names into downloads.
+    comment_text = '\n'.join(comments)
+    mentions = [item for item in snapshot.get('file_mentions', [])
+                if not (item.get('name') and item['name'] in comment_text
+                        and item['name'] not in description)]
     explicit_names = {m.get('name') for m in mentions}
     if groups:
-        for text in texts:
-            # URLs are handled separately, so filename discovery does not extract URL path suffixes.
-            clean = URL.sub('', text)
-            for name in FILE.findall(clean) + LOG_ID.findall(clean):
-                if name not in explicit_names:
-                    mentions.append({'name': name})
-                    explicit_names.add(name)
+        # Comment text records discussion and diagnostic context. File clues
+        # are derived from the ticket description or explicit file mentions.
+        clean = URL.sub('', description)
+        for name in FILE.findall(clean) + LOG_ID.findall(clean):
+            if name not in explicit_names:
+                mentions.append({'name': name})
+                explicit_names.add(name)
     for kind in ('attachments', 'images'):
         for index, item in enumerate(snapshot.get(kind, [])):
             identity = str(item.get('id') or key(item.get('url') or item.get('local_path') or (kind + str(index))))
@@ -87,8 +117,13 @@ def discover(snapshot):
             candidates.append({'id': 'group-' + str(index), 'target_id': 'group-' + str(index),
                                'priority': 2, 'transport': 'dws', 'name': '', 'group': group,
                                'source': {'kind': 'group_files'}})
-    for text in texts:
-        for url in URL.findall(text):
+    # Text links remain in the ticket body/comments for analysis. Only direct
+    # file URLs become HTTP tasks. Browser pages and record viewers are clues.
+    for text in (description,):
+        for raw_url in URL.findall(text):
+            url = _clean_url(raw_url)
+            if not _is_direct_file_url(url):
+                continue
             if url in seen:
                 continue
             seen.add(url)

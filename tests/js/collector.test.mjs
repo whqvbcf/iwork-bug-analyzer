@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectTicket, autoExpandTicket } from '../../extension/lib/collector.mjs';
+import { collectTicket, autoExpandTicket, enrichTicketClues } from '../../extension/lib/collector.mjs';
 
 function element(text, attributes = {}) {
   return {innerText:text,textContent:text,hidden:false,getAttribute:key=>attributes[key] ?? null,getClientRects:()=>[{}],matches:()=>false};
@@ -67,6 +67,18 @@ test('preserves original filenames even when their characters resemble a credent
   const snapshot=collectTicket();
   assert.equal(snapshot.attachments[0].name,'token=diagnostic.log');
   assert.equal(snapshot.file_mentions[0].name,'token=diagnostic.log');
+});
+test('does not turn log names in comments into file mentions', () => {
+  fixture({
+    '[data-iwork-description]':[element('日志群：数字座舱统一日志基地群\nlog_E001-10_20260830-012100_20260830153917485.zip')],
+    '[data-iwork-comment]':[element('日志路径含 awe_dx_dsp_log_shmem_ADSP.txt、log_dir')],
+  });
+  const snapshot=collectTicket();
+  assert.deepEqual(snapshot.file_mentions.map(item=>item.name),
+    ['log_E001-10_20260830-012100_20260830153917485.zip']);
+  const enriched=enrichTicketClues({description:snapshot.description,comments:snapshot.comments,file_mentions:[]});
+  assert.deepEqual(enriched.file_mentions.map(item=>item.name),
+    ['log_E001-10_20260830-012100_20260830153917485.zip']);
 });
 test('preserves SPA ticket source routes while removing fragment query credentials', () => {
   fixture();

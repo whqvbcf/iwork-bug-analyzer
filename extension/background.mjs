@@ -1,7 +1,70 @@
 import { CollectorBridge } from './lib/bridge.mjs';
 
 const bridge=new CollectorBridge(chrome);
-const configureSidePanel=()=>chrome.sidePanel?.setPanelBehavior({openPanelOnActionClick:true});
+const configureActionClick=()=>chrome.sidePanel?.setPanelBehavior({openPanelOnActionClick:false});
+let panelQueue=Promise.resolve();
+let panelActionRevision=0;
+function queuePanel(work) {
+  const result=panelQueue.then(work);
+  panelQueue=result.catch(()=>{});
+  return result;
+}
+function bindAndOpenTicket(tab) {
+  if (!chrome.sidePanel || tab.id == null) return Promise.resolve();
+  const revision=++panelActionRevision;
+  let opened;
+  try {
+    // The manifest's default panel is already enabled. Invoke open directly
+    // inside the toolbar gesture instead of racing tab-specific setOptions.
+    opened=chrome.sidePanel.open({tabId:tab.id}).then(
+      ()=>({ok:true}),error=>({ok:false,error}));
+  } catch(error) {
+    console.error('无法打开 iWork 侧边栏', error);
+    return Promise.resolve();
+  }
+  return queuePanel(async()=>{
+  if (revision!==panelActionRevision) return;
+  try {
+    const openResult=await opened;
+    if (!openResult.ok) throw openResult.error;
+    await chrome.storage.session.set({activeTicketTab:{tabId:tab.id,windowId:tab.windowId,url:tab.url || ''}});
+  } catch(error) {
+    console.error('无法打开 iWork 侧边栏', error);
+  }
+  });
+}
+chrome.action.onClicked.addListener(tab=>bindAndOpenTicket(tab));
+
+function dismissPanelForTab(tabId, navigation=false) {
+  const revision=panelActionRevision;
+  return queuePanel(async()=>{
+  if (revision!==panelActionRevision) return;
+  if (tabId == null || !chrome.sidePanel?.setOptions) return;
+  let activeTicketTab;
+  let sessionReadable=true;
+  try {
+    ({activeTicketTab} = await chrome.storage.session.get('activeTicketTab'));
+  } catch {
+    sessionReadable=false;
+  }
+  if (!navigation && sessionReadable && (!activeTicketTab || activeTicketTab.tabId === tabId)) return;
+  const panelTabId = navigation ? tabId : (activeTicketTab?.tabId ?? tabId);
+  if (navigation && sessionReadable && activeTicketTab?.tabId && activeTicketTab.tabId !== tabId) return;
+  await chrome.storage.session.remove('activeTicketTab').catch(()=>{});
+  // Per-tab disable also works on Chrome versions without sidePanel.close().
+  await chrome.sidePanel.setOptions({tabId:panelTabId, enabled:false}).catch(()=>{});
+  if (chrome.sidePanel.close) {
+    await chrome.sidePanel.close({tabId:panelTabId}).catch(()=>{});
+  }
+  // Keep the active tab eligible for the next toolbar click. Enabling a panel
+  // does not open it, so the next click remains the only open gesture.
+  await chrome.sidePanel.setOptions({tabId, enabled:true}).catch(()=>{});
+  });
+}
+chrome.tabs.onActivated?.addListener(({tabId})=>dismissPanelForTab(tabId));
+chrome.tabs.onUpdated?.addListener((tabId, changeInfo)=>{
+  if (changeInfo.url) dismissPanelForTab(tabId,true);
+});
 function serialQueue() {
   let queue = Promise.resolve();
   return work => {
@@ -22,9 +85,9 @@ const requestPoll = () => {
 };
 const poll=()=>requestPoll().catch(()=>{});
 const ensureAlarm=()=>chrome.alarms.create('iwork-collector-poll',{periodInMinutes:0.5});
-chrome.runtime.onInstalled.addListener(()=>{ensureAlarm();poll();configureSidePanel();});
-chrome.runtime.onStartup.addListener(()=>{ensureAlarm();poll();configureSidePanel();});
-configureSidePanel();
+chrome.runtime.onInstalled.addListener(()=>{ensureAlarm();poll();configureActionClick();});
+chrome.runtime.onStartup.addListener(()=>{ensureAlarm();poll();configureActionClick();});
+configureActionClick();
 chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='iwork-collector-poll')poll();});
 chrome.downloads.onChanged.addListener(change=>{if(change.state)poll();});
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{

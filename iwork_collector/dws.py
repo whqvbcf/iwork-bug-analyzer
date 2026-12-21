@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import platform
+import time
 import unicodedata
 from collections import deque
 from datetime import datetime, timedelta
@@ -26,6 +27,10 @@ _NAME_KEYS = ('name', 'fileName', 'filename', 'file_name', 'title')
 _MATERIAL_RE = re.compile(
     r'\.(?:zip|7z|rar|tar(?:\.gz)?|tgz|gz|log|txt|trace|perfetto-trace|mp4|png|jpe?g)(?:\.\d{3})?$', re.I)
 _ARCHIVE_RE = re.compile(r'\.(?:tar\.gz|zip|7z|rar|tar|tgz|gz)$', re.I)
+_TRANSIENT_NETWORK_RE = re.compile(
+    r'(?:request_timeout|dial tcp:.*(?:i/o timeout|timeout)|lookup .*:.*timeout|'
+    r'temporary failure in name resolution|connection (?:reset|refused)|'
+    r'network is unreachable|gateway timeout|\b(?:502|503|504)\b)', re.I)
 
 
 class DwsCommandError(ValueError):
@@ -259,21 +264,43 @@ class DwsClient:
         if self.verbose and '--verbose' not in args:
             args += ['--verbose']
         command = [self.executable, *args]
-        try:
-            value = self._run(args, cwd, timeout)
-            item = {'command': command, 'response': redact(value)}
-            if self._process_diagnostic:
-                item['diagnostic'] = self._process_diagnostic
-            self.last_ledger.append(item)
-            return value
-        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-            item = {'command': command, 'error': str(redact(str(exc)))}
-            if isinstance(exc, DwsCommandError):
-                item['diagnostic'] = exc.diagnostic
-            elif isinstance(exc, subprocess.TimeoutExpired):
-                item['diagnostic'] = _timeout_diagnostic(exc)
-            self.last_ledger.append(item)
-            raise
+        # Retry read-only metadata/message requests after transient DNS or
+        # gateway failures. Resource transfers can leave partial output, so
+        # those stay single-attempt and are handled by the caller's staging.
+        transfer = ('--download-resources' in args or '+messages-resource-download' in args
+                    or args[:2] == ['drive', 'download'])
+        retry_errors = []
+        retry_limit = 0 if transfer else 2
+        for attempt in range(retry_limit + 1):
+            try:
+                value = self._run(args, cwd, timeout)
+                item = {'command': command, 'response': redact(value)}
+                if self._process_diagnostic:
+                    item['diagnostic'] = self._process_diagnostic
+                if retry_errors:
+                    item['retry_count'] = len(retry_errors)
+                    item['retry_errors'] = retry_errors
+                self.last_ledger.append(item)
+                return value
+            except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+                error_text = str(exc)
+                retryable = bool(_TRANSIENT_NETWORK_RE.search(error_text))
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    retryable = True
+                if retryable and attempt < retry_limit:
+                    retry_errors.append(str(redact(error_text)))
+                    time.sleep(0.25 * (attempt + 1))
+                    continue
+                item = {'command': command, 'error': str(redact(error_text))}
+                if isinstance(exc, DwsCommandError):
+                    item['diagnostic'] = exc.diagnostic
+                elif isinstance(exc, subprocess.TimeoutExpired):
+                    item['diagnostic'] = _timeout_diagnostic(exc)
+                if retry_errors:
+                    item['retry_count'] = len(retry_errors)
+                    item['retry_errors'] = retry_errors
+                self.last_ledger.append(item)
+                raise
 
     def _resolve_group(self, group, cwd):
         name = str(group.get('name') or '').strip()

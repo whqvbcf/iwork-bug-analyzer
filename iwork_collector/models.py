@@ -8,7 +8,7 @@ from datetime import datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 SECRET = re.compile(r'token|secret|password|authorization|cookie|signature|credential|accesskeyid|x-amz-|x-oss-|security-token|api.?key|session.?id|^(?:auth|sig|key)$', re.I)
-URL = re.compile(r'https?://[^\s<>"\[\]，。；）]+')
+URL = re.compile(r'https?://[^\s<>"\[\]，。；（）]+')
 # iWork hands out a fresh one-time resource token per API call for the same
 # document image; it must not change the snapshot identity across re-captures.
 ONE_TIME_RESOURCE = re.compile(r'(/api/document/fileRelation/getRelatedFile/[0-9a-fA-F]{32}/)[0-9a-fA-F]{32}')

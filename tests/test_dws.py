@@ -151,6 +151,32 @@ class DwsTests(unittest.TestCase):
         self.assertIn('trace-123', str(error.exception))
         self.assertIn('permissionDenied', str(error.exception))
 
+    def test_message_metadata_request_retries_transient_dingtalk_dns_timeout(self):
+        calls = []
+        def runner(args, cwd):
+            calls.append(args)
+            if len(calls) == 1:
+                raise ValueError('DWS 调用失败：request_timeout；dial tcp: lookup mcp-gw.dingtalk.com: i/o timeout')
+            return {'messages': [{'messageId': 'm1'}]}
+        client = DwsClient(runner=runner)
+        with patch('iwork_collector.dws.time.sleep'):
+            result = client._call(['chat', '+messages-mget', '--msg-ids', 'm1'], Path('/tmp'))
+        self.assertEqual(result['messages'][0]['messageId'], 'm1')
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(client.last_ledger[0]['retry_count'], 1)
+        self.assertIn('mcp-gw.dingtalk.com', client.last_ledger[0]['retry_errors'][0])
+
+    def test_resource_transfer_does_not_retry_after_transient_failure(self):
+        calls = []
+        def runner(args, cwd):
+            calls.append(args)
+            raise ValueError('request_timeout; dial tcp: lookup mcp-gw.dingtalk.com: i/o timeout')
+        client = DwsClient(runner=runner)
+        with patch('iwork_collector.dws.time.sleep'):
+            with self.assertRaisesRegex(ValueError, 'request_timeout'):
+                client._call(['chat', '+messages-mget', '--download-resources'], Path('/tmp'))
+        self.assertEqual(len(calls), 1)
+
     def test_file_transfer_verifies_receipt_path_and_size_before_restoring_original_name(self):
         for problem in ('none', 'wrong-node', 'receipt-size', 'outside', 'symlink', 'empty', 'truncated', 'unidentified'):
             with self.subTest(problem=problem), tempfile.TemporaryDirectory() as temp:

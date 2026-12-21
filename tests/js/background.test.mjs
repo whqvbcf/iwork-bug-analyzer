@@ -5,17 +5,56 @@ import {webcrypto} from 'node:crypto';
 globalThis.crypto ??= webcrypto;
 let listener;
 const event={addListener(){}};
+const actionEvent={addListener(value){this.listener=value;}};
+const activatedEvent={addListener(value){this.listener=value;}};
+const updatedEvent={addListener(value){this.listener=value;}};
+const sidePanel={opened:[],closed:[],options:[],behaviors:[],open(options){this.opened.push(options);return Promise.resolve();},
+  close(options){this.closed.push(options);return Promise.resolve();},
+  setOptions(options){this.options.push(options);return Promise.resolve();},
+  setPanelBehavior(options){this.behaviors.push(options);return Promise.resolve();}};
+let releaseSessionWrite;
+const session={value:{},setCalls:[],set(value){
+  this.setCalls.push(value);
+  return new Promise(resolve=>{releaseSessionWrite=()=>{Object.assign(this.value,structuredClone(value));resolve();};});
+},async get(){return structuredClone(this.value);},async remove(key){delete this.value[key];}};
 globalThis.chrome={
   runtime:{id:'test-extension',getURL:path=>'chrome-extension://test-extension/'+path,
     onInstalled:event,onStartup:event,onMessage:{addListener(value){listener=value;}},
     sendNativeMessage:async(host,request)=>({id:request.id,ok:true,result:{version:'1.0.0'}})},
   alarms:{onAlarm:event,create:async()=>{}},downloads:{onChanged:event},
-  sidePanel:{calls:[],setPanelBehavior(options){this.calls.push(options);return Promise.resolve();}},
+  tabs:{onActivated:activatedEvent,onUpdated:updatedEvent,async get(tabId){return {id:tabId,windowId:2};}},
+  action:{onClicked:actionEvent},sidePanel,storage:{session},
 };
 await import('../../extension/background.mjs');
 
-test('opens the persistent side panel from the extension action',()=>{
-  assert.deepEqual(chrome.sidePanel.calls.at(-1),{openPanelOnActionClick:true});
+test('opens the side panel for the clicked tab and records that tab for capture',async()=>{
+  const opening=actionEvent.listener({id:9,windowId:2,url:'https://iwork.faw.cn/bug/1'});
+  assert.deepEqual(chrome.sidePanel.opened.at(-1),{tabId:9});
+  await new Promise(resolve=>setImmediate(resolve));
+  releaseSessionWrite();
+  await opening;
+  assert.deepEqual(chrome.sidePanel.opened.at(-1),{tabId:9});
+  assert.equal(chrome.storage.session.setCalls.length,1);
+  assert.deepEqual(chrome.storage.session.value.activeTicketTab,{tabId:9,windowId:2,url:'https://iwork.faw.cn/bug/1'});
+});
+
+test('tab activation and URL navigation dismiss the side panel and clear its ticket binding',async()=>{
+  chrome.storage.session.value.activeTicketTab={tabId:9,windowId:2,url:'https://iwork.faw.cn/bug/1'};
+  activatedEvent.listener({tabId:10,windowId:2});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(chrome.storage.session.value.activeTicketTab,undefined);
+  assert.deepEqual(chrome.sidePanel.options.slice(-2),[{tabId:9,enabled:false},{tabId:10,enabled:true}]);
+  assert.deepEqual(chrome.sidePanel.closed.at(-1),{tabId:9});
+  chrome.storage.session.value.activeTicketTab={tabId:9,windowId:2,url:'https://iwork.faw.cn/bug/1'};
+  updatedEvent.listener(9,{url:'https://iwork.faw.cn/bug/2'},{id:9,windowId:2});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(chrome.storage.session.value.activeTicketTab,undefined);
+  assert.deepEqual(chrome.sidePanel.options.slice(-2),[{tabId:9,enabled:false},{tabId:9,enabled:true}]);
+  assert.deepEqual(chrome.sidePanel.closed.at(-1),{tabId:9});
+});
+
+test('resets remembered automatic toolbar behavior so action clicks reach the tab-scoped opener',()=>{
+  assert.deepEqual(chrome.sidePanel.behaviors.at(-1),{openPanelOnActionClick:false});
 });
 
 test('accepts packaged options pages even when Chromium identifies their tab',async()=>{

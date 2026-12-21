@@ -29,7 +29,7 @@ function makeJob(id, extra={}) {
     progress:{completed:1,total:2,failed:1}, gaps:['audio_log.zip 下载中断','录屏缺失'],
     available_actions:['resume','archive','cancel'], revision:1, ...extra};
 }
-function setup({jobs= [makeJob('123456'),makeJob('123457')], existingCapture=false, denyTicketAccess=false}={}) {
+function setup({jobs= [makeJob('123456'),makeJob('123457')], existingCapture=false, denyTicketAccess=false, tabResults, storedTab}={}) {
   const elements=new Map();
   const intervals=[];
   const calls=[];
@@ -70,9 +70,16 @@ function setup({jobs= [makeJob('123456'),makeJob('123457')], existingCapture=fal
         ? {outcome:'existing_job',job:jobs[0],workspace_id:'test'} : {job:jobs[0]}};
       throw Error('Unexpected native method '+method);
     },openOptionsPage(){}},
-    tabs:{async query(){return [{id:1,url:'https://iwork.example/bug/123456'}];}},
-    storage:{local:{async get(){return {selectors:{}};}}},
+    tabs:{async get(id){calls.push({type:'tab-get',id});return storedTab?.tabId===id
+      ? {id,windowId:storedTab.windowId,url:'https://iwork.faw.cn/development/project/defect?entityId=123456'} : undefined;},
+      async query(query) {
+      calls.push({type:'tab-query',query});
+      if(tabResults?.length)return tabResults.shift();
+      return [{id:1,url:'https://iwork.faw.cn/development/project/defect?entityId=123456'}];
+    }},
+    storage:{local:{async get(){return {selectors:{}};}},session:{async get(){return {activeTicketTab:storedTab};}}},
     scripting:{async executeScript({func}) {
+      calls.push({type:'execute-script',func:func.name});
       if(denyTicketAccess)throw Error('Cannot access contents of the page. Extension manifest must request permission');
       if(func.name==='collectTicket')return [{result:{bug_id:'123456',description:'Details',coverage:{gaps:[]}}}];
       if(func.name==='iworkPageAttachments')return [{result:{names:[]}}];
@@ -150,6 +157,17 @@ test('ticket access denial explains how to grant activeTab on the current ticket
   await import('../../extension/popup.mjs?active-tab-denied');
   await h.get('capture').click();
   assert.match(h.get('notice').textContent,/当前工单标签页点击工具栏中的扩展图标/);
+});
+
+test('capture resolves the active browser tab when the side-panel context query is empty',async t=>{
+  const h=setup({tabResults:[[]],storedTab:{tabId:9,windowId:1}});t.after(h.restore);
+  await import('../../extension/popup.mjs?resolve-active-ticket');
+  await h.get('capture').click();
+  assert.equal(h.calls.filter(call=>call.method==='capture').length,1);
+  assert.equal(h.calls.filter(call=>call.type==='tab-get').length,1);
+  assert.equal(h.calls.filter(call=>call.type==='execute-script').length>=3,true);
+  assert.equal(h.calls.find(call=>call.method==='capture').params.snapshot.bug_id,'123456');
+  assert.equal(h.get('notice').textContent,'采集任务已登记。');
 });
 
 test('archive tab switches the in-panel task list and keeps the selected task inline', async t=>{

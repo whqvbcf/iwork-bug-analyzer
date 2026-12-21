@@ -13,7 +13,7 @@ from pathlib import Path
 from iwork_collector.service import Service
 from iwork_collector.dws import DwsClient
 from iwork_collector.native import read_message, write_message
-from iwork_collector.discovery import key
+from iwork_collector.discovery import key, discover
 from iwork_collector.storage import sha256_file
 
 
@@ -71,6 +71,28 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.service.state.get(job['job_id']).get('ingestions'), {})
         self.assertTrue(all(not path.exists() for path in copies))
         self.assertNotIn('暂存路径', (Path(result['folder']) / 'bugreport.md').read_text())
+
+    def test_refresh_retires_comment_only_log_searches_and_completed_fallbacks(self):
+        snapshot = self.snapshot(description='[视频/日志信息*]：real.zip\n'
+            '日志及视频统一见：【日志基地】钉钉群',
+            comments=[{'id': 'c1', 'text': 'awe_dx_dsp_log_shmem_ADSP.txt log_dir'}],
+            file_mentions=[{'name': 'real.zip'}, {'name': 'awe_dx_dsp_log_shmem_ADSP.txt'},
+                           {'name': 'log_dir'}])
+        candidates, _ = discover(snapshot)
+        real_target = next(item['target_id'] for item in candidates if item.get('name') == 'real.zip')
+        job = {'snapshot': snapshot, 'candidates': [
+            {'id': 'mention-0', 'target_id': real_target, 'transport': 'dws', 'name': 'real.zip', 'state': 'done'},
+            {'id': 'group-0-0', 'target_id': real_target, 'transport': 'dws', 'name': 'real.zip', 'state': 'failed'},
+            {'id': 'mention-1', 'target_id': 'mention-1', 'transport': 'dws',
+             'name': 'awe_dx_dsp_log_shmem_ADSP.txt', 'state': 'failed'},
+            {'id': 'group-0-1', 'target_id': 'mention-1', 'transport': 'dws',
+             'name': 'awe_dx_dsp_log_shmem_ADSP.txt', 'state': 'failed'},
+            {'id': 'mention-2', 'target_id': 'mention-2', 'transport': 'dws',
+             'name': 'log_dir', 'state': 'failed'}], 'source_candidate_ids': [],
+            'gaps': ['awe_dx_dsp_log_shmem_ADSP.txt：钉钉来源未取得可核验文件', '其他采集问题']}
+        self.assertTrue(self.service._repair_log_sources(job))
+        self.assertEqual([(item['name'], item['state']) for item in job['candidates']], [('real.zip', 'done')])
+        self.assertEqual(job['gaps'], ['其他采集问题'])
 
     def test_group_archive_over_expansion_budget_is_published_without_redownloading(self):
         calls = []

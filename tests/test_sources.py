@@ -110,20 +110,40 @@ class SourceTests(unittest.TestCase):
         target = mention['target_id']
         self.assertEqual([candidate['priority'] for candidate in ordered_targets(candidates)[target]], [1, 2])
 
-    def test_extensionless_log_identity_is_a_file_clue_even_when_old_capture_called_it_a_group(self):
+    def test_comment_only_log_names_are_not_discovered_as_group_files(self):
         name = 'log_E001-10_20260830-012100_20260830153917485'
+        comment_logs = ['AND_0057_20260830_135221_1502.log',
+                        'AND_0058_20260830_140722_1521.log']
         snapshot = normalize_snapshot({'bug_id': '10000004', 'description':
             '[缺陷描述*]：\n时间：13：51\n日志群：\n' + name + '\n'
             '日志及视频统一见：【数字座舱统一日志基地】钉钉群',
             'groups': [{'name': name}, {'name': '数字座舱统一日志基地'}],
-            'comments': [{'id': 'c1', 'text': 'AND_0057_20260830_135221_1502.log、AND_0058_20260830_140722_1521.log'}]})
+            'file_mentions': [{'name': name}, *({'name': item} for item in comment_logs)],
+            'comments': [{'id': 'c1', 'text': 'AND_0057_20260830_135221_1502.log、AND_0058_20260830_140722_1521.log'}],
+            'timeline': [{'text': 'timeline_only.log'}]})
         candidates, gaps = discover(snapshot)
         dws = [c for c in candidates if c['transport'] == 'dws']
         self.assertTrue(dws)
         self.assertEqual({c['group']['name'] for c in dws}, {'数字座舱统一日志基地'})
-        self.assertEqual({c['name'] for c in dws}, {name,
-            'AND_0057_20260830_135221_1502.log', 'AND_0058_20260830_140722_1521.log'})
+        self.assertEqual({c['name'] for c in dws}, {name})
         self.assertFalse(gaps)
+
+    def test_only_direct_file_urls_become_http_download_tasks(self):
+        snapshot = normalize_snapshot({'bug_id': '10000005', 'description':
+            '查看日志 https://logs.example/view?id=404017（需要 VPN）\n'
+            '关联单 https://iwork.example/defect?entityId=10000006\n'
+            '下载文件 https://cdn.example/evidence/system-log.txt?token=private',
+            'comments': [{'id': 'c1', 'text': '查看器 https://logs.example/record?id=5'}]})
+        candidates, gaps = discover(snapshot)
+        urls = [item['url'] for item in candidates if item.get('transport') == 'http']
+        self.assertEqual(urls, ['https://cdn.example/evidence/system-log.txt?token=private'])
+        self.assertFalse(gaps)
+
+    def test_viewer_url_with_parenthetical_note_is_kept_out_of_download_tasks(self):
+        snapshot = normalize_snapshot({'bug_id': '10000005', 'description':
+            '在线日志：http://fawivi-prod-k8-vehiclelogweb.faw.cn/（需要接集团VPN）'})
+        candidates, _ = discover(snapshot)
+        self.assertFalse([item for item in candidates if item.get('transport') == 'http'])
 
     def test_image_ocr_unavailable_keeps_source_and_reports_gap(self):
         with tempfile.TemporaryDirectory() as temp:
