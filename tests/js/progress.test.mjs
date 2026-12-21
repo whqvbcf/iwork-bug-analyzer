@@ -134,3 +134,20 @@ test('connectionText shows the cached sync time only while offline',()=>{
   assert.equal(progress.connectionText(false,undefined),'本地助手未连接');
   assert.equal(progress.connectionText(false,'not-a-date'),'本地助手未连接');
 });
+
+
+test('row and detail colours reflect status independently of completed material counts', () => {
+  for (const [status, failed, expected] of [
+    ['partial', 0, 'warning'], ['partial', 1, 'error'], ['ready', 0, 'success'],
+    ['processing', 0, 'active'], ['blocked', 0, 'error'], ['cancelled', 0, 'muted'],
+  ]) {
+    const item = job('job_a', status, '2026-12-17T16:00:00Z',
+      {title:'任务标题', progress:{total:1, completed:failed ? 0 : 1, failed}});
+    const [row] = progress.jobRows([item]).rows;
+    assert.equal(row.tone, expected);
+    assert.equal(progressView(item).tone, expected);
+    assert.equal(row.title, item.title);
+    assert.ok(row.timeLabel);
+    if (status === 'partial') assert.match(row.stage, /缺口/);
+  }
+});

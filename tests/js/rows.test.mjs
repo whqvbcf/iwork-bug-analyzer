@@ -44,16 +44,25 @@ globalThis.document = {createElement: element};
 const row = (id, extra = {}) => ({job_id: id, bug_id: id.replace('job_', ''), stage: '正在下载',
   active: true, terminal: false, completed: 1, total: 4, failed: 0, waiting: 0, percent: 25, ...extra});
 
-test('row action buttons target their own job without changing selection', () => {
+test('more opens actions on its own job without changing selection and is unavailable offline', () => {
   const list = element('ul');
   const picked = [], actions = [];
-  syncJobRows(list, [row('job_a'), row('job_b', {available_actions: ['resume']})], 'job_a',
-    id => picked.push(id), {online: true, onAction: (...args) => actions.push(args)});
-  const buttons = Array.from(list.children[1].children[1].children);
-  assert.deepEqual(buttons.map(button => button.textContent), ['刷新', '重试', '删除']);
-  for (const button of buttons) button.click();
-  assert.deepEqual(actions, [['refresh', 'job_b'], ['resume', 'job_b'], ['delete', 'job_b']]);
+  const rows = [row('job_a'), row('job_b', {title:'音频未恢复', timeLabel:'14:32', tone:'warning'})];
+  const options = {online:true, onMore:id => actions.push(id)};
+  syncJobRows(list, rows, 'job_a', id => picked.push(id), options);
+  const entry = list.children[1];
+  const button = entry.children[1];
+  assert.equal(button.getAttribute('aria-label'), 'Bug b 更多操作');
+  assert.equal(entry.children[0].children[5].textContent, '音频未恢复');
+  assert.equal(entry.children[0].children[6].textContent, '14:32');
+  assert.equal(entry.dataset.tone, 'warning');
+  button.click();
+  assert.deepEqual(actions, ['job_b']);
   assert.deepEqual(picked, []);
+  syncJobRows(list, rows, 'job_a', () => {}, {...options, online:false});
+  assert.equal(button.disabled, true);
+  button.click();
+  assert.deepEqual(actions, ['job_b']);
 });
 
 test('renders one focusable row per job with bug id, stage, material counts and a material-ratio bar', () => {
@@ -118,12 +127,11 @@ test('marks the selected row and only the selected row, and row clicks report th
   assert.deepEqual(picked, ['job_a', 'job_b']);
 });
 
-test('dims terminal rows but keeps failure and waiting counts visible', () => {
+test('terminal rows keep failure and waiting counts visible', () => {
   const list = element('ul');
   syncJobRows(list, [row('job_a', {active: false, terminal: true, stage: '报告已生成 · 有缺口',
     failed: 2, waiting: 1, percent: 75, completed: 3})], '', () => {});
   const node = list.children[0].children[0];
-  assert.ok(node.classList.contains('terminal'));
   assert.equal(node.children[4].hidden, false);
   assert.equal(node.children[4].textContent, '2 项失败 · 1 项待浏览器');
   syncJobRows(list, [row('job_a', {active: false, terminal: true, stage: '采集完成', percent: 100, completed: 4})], '', () => {});

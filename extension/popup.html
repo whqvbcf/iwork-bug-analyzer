@@ -1,41 +1,69 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iWork 证据采集</title><link rel="stylesheet" href="panel.css"></head>
-<body class="popup">
-  <header class="masthead"><span class="wordmark">iWork<span class="wordmark-dot"> / </span>证据采集</span><button id="settings" class="text-button" type="button">设置</button></header>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iWork 证据采集</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+  <header class="masthead">
+    <span class="brand"><span class="brand-mark">i</span><strong>iWork <span class="slash">/</span> 证据采集</strong></span>
+    <span id="connection" data-online="false">正在连接本地助手…</span>
+    <button id="settings" class="icon-button" aria-label="设置" title="设置">⚙</button>
+  </header>
   <main>
-    <section class="capture-intro"><p class="eyebrow">当前页面 → 本机证据目录</p><h1>把问题现场带回来。</h1><p class="muted">采集可见正文、评论和附件，保留原始文件名。</p><button id="capture" class="primary wide" type="button">采集当前 Bug</button></section>
-    <div id="notice" role="status" aria-live="polite" class="notice" hidden></div>
-    <section class="job-section" aria-labelledby="job-heading"><div class="section-heading"><h2 id="job-heading">最近任务</h2><div><button id="toggle-archive" class="text-button" type="button" aria-pressed="false">归档列表</button><button id="refresh" class="text-button" type="button">刷新</button></div></div>
-      <div id="empty" class="empty">打开问题详情页，然后点击「采集当前 Bug」。</div>
-      <ul id="jobs" class="job-list" aria-labelledby="job-heading" hidden></ul>
-      <div id="pages" class="section-heading" hidden><button id="previous-page" class="text-button" type="button">上一页</button><span id="page-label"></span><button id="next-page" class="text-button" type="button">下一页</button></div>
-      <article id="job" hidden>
-        <div class="job-title"><strong id="bug-id"></strong><span id="stage" class="stage"></span></div>
-        <p id="job-title" class="muted"></p>
-        <p id="activity-name" class="activity-name" hidden></p>
-        <div id="progress-track" class="progress" aria-hidden="true"><span id="progress-fill"></span></div><p id="progress-text" class="progress-text" role="status"></p>
-        <p id="blocking" class="blocking" role="status" hidden></p>
-        <div id="gap-box" class="gap-box"><h3>仍需补充</h3><ul id="gaps"></ul></div>
-        <div id="material-panel" class="gap-box" hidden><h3>材料详情</h3><ul id="materials"></ul></div>
-        <div class="actions"><button id="open-report" class="secondary" type="button">打开报告</button><button id="open-folder" class="secondary" type="button">打开目录</button><button id="show-materials" class="text-button" type="button">查看材料详情</button><button id="resume" class="text-button" type="button" hidden>重试选中材料</button><button id="cancel" class="text-button danger" type="button">取消采集</button><button id="refresh-sources" class="text-button" type="button">刷新工单来源</button><button id="recapture" class="text-button" type="button">重新采集</button><button id="archive" class="text-button" type="button">归档</button><button id="unarchive" class="text-button" type="button">移回列表</button></div>
-      </article>
+    <button id="capture" class="primary capture">▣ <span>采集当前工单</span></button>
+    <section aria-label="采集任务">
+      <div class="section-heading">
+        <div class="tabs">
+          <button id="recent-tab" class="tab active" aria-pressed="true">最近任务 <span id="recent-total"></span></button>
+          <button id="toggle-archive" class="tab" aria-pressed="false">已归档 <span id="archive-total"></span></button>
+        </div>
+        <span id="view-loading" class="view-loading" role="status" hidden>正在切换…</span>
+        <button id="refresh" class="icon-button" aria-label="刷新任务" title="刷新任务">↻</button>
+      </div>
+      <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+      <div id="empty">正在加载任务…</div>
+      <ul id="jobs" aria-label="任务列表" hidden></ul>
+      <div id="pages" hidden><button id="previous-page">上一页</button><span id="page-label"></span><button id="next-page">下一页</button></div>
     </section>
+    <article id="job" aria-labelledby="bug-id" hidden>
+      <div class="detail-heading">
+        <div><div class="eyebrow">选中任务</div><h1 id="bug-id"></h1></div>
+        <span id="stage" class="stage"></span>
+      </div>
+      <section class="card summary" aria-label="采集进度">
+        <h2 id="job-title"></h2>
+        <p id="folder"></p>
+        <p id="activity-name" hidden></p>
+        <div id="progress-track" aria-hidden="true"><span id="progress-fill"></span></div>
+        <p id="progress-text"></p><p id="blocking" role="status" hidden></p>
+      </section>
+      <div class="quick-actions">
+        <button id="open-report" class="secondary">打开报告</button>
+        <button id="open-folder" class="secondary">打开目录</button>
+        <button id="detail-refresh" class="quiet-button" title="刷新状态">↻</button>
+      </div>
+      <section class="card gap-card" id="gap-box" hidden>
+        <div class="section-heading"><h2 id="gap-heading"></h2><button id="toggle-gaps" aria-controls="gaps" aria-expanded="false">展开</button></div>
+        <ul id="gaps"></ul>
+      </section>
+      <section class="card material-card">
+        <button id="show-materials" class="section-heading material-toggle" aria-expanded="false" aria-controls="material-panel">
+          <span><strong id="material-heading">采集材料</strong><span class="muted inline"> · 点击查看</span></span><span class="chevron">⌄</span>
+        </button>
+        <div id="material-panel" hidden><ul id="materials"></ul><button id="refresh-sources" class="secondary" hidden>刷新工单来源</button><button id="resume" class="primary full" hidden>重试选中材料</button></div>
+      </section>
+      <section id="action-panel" class="card action-panel" hidden aria-label="任务操作">
+        <div class="section-heading"><h2>任务操作</h2><button id="close-actions" class="quiet-button">收起</button></div>
+        <div id="action-list"></div>
+      </section>
+      <section id="existing-capture" class="inline-confirm" hidden role="group" aria-labelledby="existing-capture-title">
+        <strong id="existing-capture-title"></strong><p>刷新现有任务状态，或清理旧任务后重新采集。</p>
+        <div class="actions"><button id="cancel-existing" class="secondary">返回</button><button id="refresh-existing" class="secondary">刷新任务</button><button id="replace-capture" class="danger-button">清除并重新采集</button></div>
+      </section>
+      <section id="confirm-delete" class="inline-confirm delete-confirm" hidden role="group" aria-labelledby="delete-title">
+        <strong id="delete-title"></strong><p id="delete-description">清除任务记录和暂存文件，保留已保存的报告和证据。</p>
+        <div class="actions"><button id="cancel-delete" class="secondary">取消</button><button id="accept-delete" class="danger-button">确认删除</button></div>
+      </section>
+      <footer class="task-footer"><button id="resume-all" class="footer-retry" hidden>重试缺失项</button><button id="manage" class="quiet-button">更多操作 <span aria-hidden="true">⌄</span></button><span class="footer-spacer"></span><button id="delete-task" class="delete-button">删除</button></footer>
+    </article>
   </main>
-  <dialog id="existing-capture" class="task-dialog" aria-labelledby="existing-capture-title" aria-describedby="existing-capture-description">
-    <form method="dialog">
-      <h2 id="existing-capture-title"></h2>
-      <p id="existing-capture-description">刷新会更新现有任务状态。重新采集会停止并清理旧任务，再更新报告。已保存的证据会保留。</p>
-      <div class="actions"><button class="text-button" value="cancel">返回</button><button class="secondary" value="refresh" autofocus>刷新</button><button id="replace-capture" class="text-button danger" value="replace">清除并重新采集</button></div>
-    </form>
-  </dialog>
-  <dialog id="confirm-delete" class="task-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
-    <form method="dialog">
-      <h2 id="delete-title"></h2>
-      <p id="delete-description">任务会停止，任务记录和暂存会清除。已生成的报告和证据会保留。</p>
-      <div class="actions"><button class="secondary" value="cancel" autofocus>返回</button><button class="text-button danger" value="delete">删除任务</button></div>
-    </form>
-  </dialog>
-  <footer><span id="connection" class="connection">正在连接本地助手…</span><span>文件保存在本机</span></footer>
   <script type="module" src="popup.mjs"></script>
 </body></html>

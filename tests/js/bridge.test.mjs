@@ -50,6 +50,20 @@ test('deletion purges a cached job and rejects later stale summaries', async () 
   assert.deepEqual((await new CollectorBridge(chrome).load()).jobs, {});
 });
 
+test('a compact page preserves same-revision gaps in the offline cache', async () => {
+  const chrome = browser();
+  const bridge = new CollectorBridge(chrome);
+  let row = {job_id:'j', revision:4, status:'partial'};
+  chrome.runtime.sendNativeMessage = async (host, request) => ({id:request.id, ok:true, result:
+    request.method === 'list_jobs' ? {jobs:[row], workspace_id:'space'} : {...row, gaps:['原件缺失']}});
+  await bridge.request('status', {workspace_id:'space', job_id:'j'});
+  assert.deepEqual((await bridge.request('list_jobs')).jobs, [row]);
+  assert.deepEqual((await bridge.load()).jobs.j.gaps, ['原件缺失']);
+  row = {...row, revision:5, status:'ready'};
+  assert.deepEqual((await bridge.request('list_jobs')).jobs, [row]);
+  assert.equal((await bridge.load()).jobs.j.gaps, undefined);
+});
+
 const task={task_id:'t',job_id:'j',name:'原始日志.zip',url:'https://iwork.example/a',relative_path:'iwork-collector/j/t/原始日志.zip'};
 
 test('files started by the ticket button use the ordinary managed download receipt', async () => {

@@ -9,6 +9,10 @@ from .service import BrowserHandoffRejected
 MAX_MESSAGE = 1024 * 1024
 
 
+class ResponseTooLarge(ValueError):
+    pass
+
+
 def _read(stream, length):
     chunks = []
     while length:
@@ -32,10 +36,14 @@ def read_message(stream):
     return json.loads(_read(stream, length))
 
 
-def write_message(stream, value):
+def write_message(stream, value, *, compact_jobs=False):
     encoded = json.dumps(value, ensure_ascii=False).encode('utf-8')
+    if compact_jobs and len(encoded) > MAX_MESSAGE:
+        result = value['result']
+        jobs = [{field: data for field, data in job.items() if field != 'gaps'} for job in result['jobs']]
+        encoded = json.dumps({**value, 'result': {**result, 'jobs': jobs}}, ensure_ascii=False).encode('utf-8')
     if len(encoded) > MAX_MESSAGE:
-        raise ValueError('Native Messaging 响应超过 1 MiB')
+        raise ResponseTooLarge('Native Messaging 响应超过 1 MiB')
     stream.write(struct.pack('=I', len(encoded)) + encoded)
     stream.flush()
 
@@ -46,6 +54,7 @@ def serve(service, source=None, output=None):
         request = read_message(source)
         if request is None:
             return
+        method = None
         try:
             if not isinstance(request, dict) or not isinstance(request.get('params', {}), dict):
                 raise ValueError('请求必须包含对象类型的 params')
@@ -60,4 +69,8 @@ def serve(service, source=None, output=None):
             code = 'handoff_rejected' if isinstance(exc, BrowserHandoffRejected) else 'collector_error'
             response = {'id': request.get('id') if isinstance(request, dict) else None,
                         'ok': False, 'error': {'code': code, 'message': str(redact(str(exc)))}}
-        write_message(output, response)
+        try:
+            write_message(output, response, compact_jobs=method == 'list_jobs' and response['ok'])
+        except ResponseTooLarge as exc:
+            write_message(output, {'id': response['id'], 'ok': False,
+                                   'error': {'code': 'response_too_large', 'message': str(exc)}})

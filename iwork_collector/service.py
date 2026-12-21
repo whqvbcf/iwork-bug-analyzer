@@ -52,6 +52,7 @@ LEGACY_ATTACHMENT_LABEL = re.compile(
     r'(?P<name>.+?)\s+\|\s+[^|]+?\s+\|\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}'
     r'\s+\|\s+\d+(?:\.\d+)?\s*(?:B|[KMGT]i?B)', re.I)
 LEGACY_ATTACHMENT_TIMEOUT = '浏览器未返回可确认来自原工单页面的下载'
+TITLE_URL = re.compile(r'https?://[^\s<>"]+', re.IGNORECASE)
 
 ACTIVE_JOB_STATUSES = {'processing', 'captured', 'queued', 'waiting_browser',
                        'interrupted', 'blocked', 'cancelling'}
@@ -180,7 +181,9 @@ class Service:
                         blocking = '长时间无进展：%s 阶段已超过 %d 秒' % (progress.get('phase'), budget)
                 except ValueError:
                     pass
+        title = job.get('snapshot', {}).get('title', '')
         return {'job_id': job['job_id'], 'bug_id': job['bug_id'], 'status': job['status'],
+                'title': redact(TITLE_URL.sub('[链接]', title))[:160],
                 'folder': job['folder'], 'report_path': str(Path(job['folder']) / 'bugreport.md'),
                 'gaps': redact(list(dict.fromkeys(job['gaps']))),
                 'waiting_count': sum(t['status'] in ('pending', 'started') for t in self.state.tasks(job['job_id'])),
@@ -2002,7 +2005,8 @@ class Service:
                 except (ValueError, KeyError, TypeError):
                     when = float('-inf')
                 return (0 if job['status'] in ACTIVE_JOB_STATUSES else 1, -when)
-            ordered = sorted((job for job in self.state.jobs() if bool(job.get('archived_at')) == (view == 'archived')),
+            jobs = self.state.jobs()
+            ordered = sorted((job for job in jobs if bool(job.get('archived_at')) == (view == 'archived')),
                              key=sort_key)
             total = len(ordered)
             offset = max(0, int(params.get('offset', 0) or 0))
@@ -2013,7 +2017,7 @@ class Service:
                         offset = index // limit * limit
                         break
             page = ordered[offset:offset + limit]
-            return {'jobs': [self.summary(j) for j in page], 'total': total,
+            return {'jobs': [self.summary(job) for job in page], 'total': total,
                     'deleted_job_ids': self.state.deleted_job_ids(),
                     'offset': offset, 'limit': limit, 'view': view, 'workspace_id': self.workspace_id}
         if method == 'job_detail':

@@ -1,71 +1,61 @@
 const handlers = new WeakMap();
-const actions = [['refresh', '刷新'], ['resume', '重试'], ['delete', '删除']];
 
 function createRow(list, jobId) {
   const entry = document.createElement('li');
   entry.dataset.jobId = jobId;
   entry.classList.add('job-entry');
-  const node = document.createElement('button');
+  const node = entry.appendChild(document.createElement('button'));
   node.dataset.jobId = jobId;
   node.classList.add('job-row');
   node.setAttribute('type', 'button');
-  for (const name of ['row-bug', 'row-stage', 'row-count', 'row-bar', 'row-flags']) {
-    const span = document.createElement('span');
+  for (const name of ['row-bug', 'row-stage', 'row-count', 'row-bar', 'row-flags', 'row-title', 'row-time']) {
+    const span = node.appendChild(document.createElement('span'));
     span.classList.add(name);
-    node.appendChild(span);
   }
-  node.children[3].appendChild(document.createElement('span'));
-  node.children[3].children[0].classList.add('row-fill');
-  node.addEventListener('click', () => handlers.get(list)?.onSelect(jobId));
-  entry.appendChild(node);
-  const buttons = entry.appendChild(document.createElement('div'));
-  buttons.classList.add('row-actions');
-  for (const [action, label] of actions) {
-    const button = buttons.appendChild(document.createElement('button'));
-    button.setAttribute('type', 'button');
-    button.classList.add('row-action');
-    if (action === 'delete') button.classList.add('danger');
-    button.textContent = label;
-    button.addEventListener('click', () => {
-      if (!button.disabled) handlers.get(list)?.onAction?.(action, jobId);
-    });
-  }
+  node.children[3].appendChild(document.createElement('span')).classList.add('row-fill');
+  node.addEventListener('click', () => handlers.get(list).onSelect(jobId));
+  const more = entry.appendChild(document.createElement('button'));
+  more.classList.add('row-more');
+  more.setAttribute('type', 'button');
+  more.setAttribute('aria-haspopup', 'dialog');
+  more.textContent = '⋯';
+  more.addEventListener('click', () => {
+    if (!more.disabled) handlers.get(list).onMore?.(jobId);
+  });
   return entry;
 }
 
 function updateRow(entry, row, selectedId, options) {
-  const node = entry.children[0];
-  node.children[0].textContent = 'Bug ' + row.bug_id;
-  node.children[1].textContent = row.stage;
-  node.children[2].textContent = row.total ? `${row.completed} / ${row.total}` : (row.active ? '进行中' : '—');
-  const bar = node.children[3];
+  const [node, more] = Array.from(entry.children);
+  const [bug, stage, count, bar, flags, title, time] = Array.from(node.children);
+  entry.dataset.tone = row.tone;
+  bug.textContent = 'Bug ' + row.bug_id;
+  stage.textContent = row.stage;
+  count.textContent = row.total ? `${row.completed} / ${row.total}` : (row.active ? '进行中' : '—');
   bar.classList.toggle('indeterminate', row.active && row.percent === null);
   bar.children[0].style.width = row.percent === null ? '' : row.percent + '%';
-  const flags = [];
-  if (row.failed) flags.push(`${row.failed} 项失败`);
-  if (row.waiting) flags.push(`${row.waiting} 项待浏览器`);
-  node.children[4].textContent = flags.join(' · ');
-  node.children[4].hidden = !flags.length;
+  bar.hidden = row.percent === null && !row.active;
+  const issues = [];
+  if (row.failed) issues.push(`${row.failed} 项失败`);
+  if (row.waiting) issues.push(`${row.waiting} 项待浏览器`);
+  flags.textContent = issues.join(' · ');
+  flags.hidden = !issues.length;
+  title.textContent = row.title || '';
+  title.title = title.textContent;
+  time.textContent = row.timeLabel || '';
   const selected = row.job_id === selectedId;
   node.classList.toggle('selected', selected);
-  node.classList.toggle('terminal', row.terminal);
-  node.classList.toggle('active', row.active);
   node.setAttribute('aria-current', String(selected));
-  const buttons = entry.children[1];
-  buttons.hidden = !options.onAction;
-  const busy = Boolean(options.isBusy?.(row.job_id));
-  actions.forEach(([action, label], index) => {
-    const button = buttons.children[index];
-    button.setAttribute('aria-label', `${label} Bug ${row.bug_id}`);
-    button.disabled = !options.online || busy ||
-      (action === 'resume' && !row.available_actions?.includes('resume')) || (action === 'delete' && Boolean(row.delete_pending));
-  });
+  node.disabled = Boolean(options.loading);
+  more.setAttribute('aria-label', `Bug ${row.bug_id} 更多操作`);
+  more.hidden = !options.onMore;
+  more.disabled = !options.online || Boolean(options.loading || options.isBusy?.(row.job_id));
 }
 
-// Rows are keyed by job id and moved, never rebuilt, so scroll position and
-// keyboard focus survive the two-second refresh.
+// Keep rows keyed by job id across background refreshes.
 export function syncJobRows(list, rows, selectedId, onSelect, options = {}) {
-  handlers.set(list, {onSelect, onAction:options.onAction});
+  handlers.set(list, {onSelect, onMore:options.onMore});
+  const focused = document.activeElement;
   const existing = new Map(Array.from(list.children).map(node => [node.dataset.jobId, node]));
   rows.forEach((row, index) => {
     let node = existing.get(row.job_id);
@@ -75,4 +65,5 @@ export function syncJobRows(list, rows, selectedId, onSelect, options = {}) {
     if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
   });
   for (const node of existing.values()) node.remove();
+  if (focused && focused !== document.activeElement && list.contains(focused)) focused.focus();
 }

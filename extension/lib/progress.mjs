@@ -1,8 +1,30 @@
 const stages={queued:'排队中',captured:'已建立任务',preparing:'准备采集',searching:'正在检索',
   downloading:'正在下载',extracting:'正在解压',verifying:'正在校验',processing:'正在处理',
-  waiting_browser:'等待浏览器附件',waiting:'等待补充',partial:'报告已生成 · 有缺口',
+  waiting_browser:'等待浏览器附件',waiting:'等待补充',partial:'有缺口',
   ready:'采集完成',complete:'采集完成',completed:'采集完成',done:'采集完成',
   failed:'采集失败',cancelled:'已取消',interrupted:'任务已中断',blocked:'任务被阻塞',cancelling:'正在取消'};
+
+function stageLabel(job) {
+  if (job.delete_pending) return '正在删除';
+  return stages[job.progress?.phase] || stages[job.status] || '处理中';
+}
+
+function tone(job) {
+  if (job.delete_pending || job.status === 'cancelled') return 'muted';
+  if (['failed','blocked','interrupted'].includes(job.status) || job.progress?.failed) return 'error';
+  if (job.status === 'partial' || job.status === 'waiting_browser') return 'warning';
+  if (['ready','complete','completed','done'].includes(job.status)) return 'success';
+  return 'active';
+}
+
+function updatedLabel(time) {
+  if (!Number.isFinite(time)) return '';
+  const date = new Date(time);
+  const pad = n => String(n).padStart(2, '0');
+  return date.toDateString() === new Date().toDateString()
+    ? `${pad(date.getHours())}:${pad(date.getMinutes())}`
+    : `${date.getMonth()+1}/${date.getDate()}`;
+}
 
 export function progressView(job,now=Date.now()) {
   const progress=job.progress||{};
@@ -15,7 +37,7 @@ export function progressView(job,now=Date.now()) {
   if(progress.expanded_bytes)parts.push(`已展开 ${(progress.expanded_bytes/1048576).toFixed(1)} MiB`);
   if(progress.files_done)parts.push(`${progress.files_done} 个文件`);
   if(job.waiting_count)parts.push(`${job.waiting_count} 项浏览器附件待处理`);
-  return {stage:stages[progress.phase]||stages[job.status]||'处理中',
+  return {tone:tone(job),stage:stageLabel(job),
     name:active?progress.name||'正在准备材料…':'',text:parts.join(' · '),active,
     percent:total?Math.min(100,completed/total*100):null};
 }
@@ -38,8 +60,8 @@ export function jobRows(jobs,selectedId) {
     const time=Date.parse(job.updated_at);
     return {index,time:Number.isFinite(time)?time:-Infinity,
       row:{job_id:job.job_id,bug_id:job.bug_id,
-        stage:job.delete_pending ? '正在删除' : (stages[progress.phase]||stages[job.status]||'处理中'),
-        available_actions:job.available_actions, delete_pending:job.delete_pending,
+        stage:stageLabel(job),
+        title:job.title, timeLabel:updatedLabel(time), tone:tone(job),
         active:ACTIVE_STATUSES.has(job.status),terminal:TERMINAL_STATUSES.has(job.status),
         completed,total,failed:Number(progress.failed)||0,waiting:Number(job.waiting_count)||0,
         percent:total?Math.min(100,completed/total*100):null}};

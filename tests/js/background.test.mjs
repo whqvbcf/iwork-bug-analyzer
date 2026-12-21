@@ -10,8 +10,13 @@ globalThis.chrome={
     onInstalled:event,onStartup:event,onMessage:{addListener(value){listener=value;}},
     sendNativeMessage:async(host,request)=>({id:request.id,ok:true,result:{version:'1.0.0'}})},
   alarms:{onAlarm:event,create:async()=>{}},downloads:{onChanged:event},
+  sidePanel:{calls:[],setPanelBehavior(options){this.calls.push(options);return Promise.resolve();}},
 };
 await import('../../extension/background.mjs');
+
+test('opens the persistent side panel from the extension action',()=>{
+  assert.deepEqual(chrome.sidePanel.calls.at(-1),{openPanelOnActionClick:true});
+});
 
 test('accepts packaged options pages even when Chromium identifies their tab',async()=>{
   let resolve;

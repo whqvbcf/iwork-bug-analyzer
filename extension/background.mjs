@@ -1,6 +1,7 @@
 import { CollectorBridge } from './lib/bridge.mjs';
 
 const bridge=new CollectorBridge(chrome);
+const configureSidePanel=()=>chrome.sidePanel?.setPanelBehavior({openPanelOnActionClick:true});
 function serialQueue() {
   let queue = Promise.resolve();
   return work => {
@@ -21,8 +22,9 @@ const requestPoll = () => {
 };
 const poll=()=>requestPoll().catch(()=>{});
 const ensureAlarm=()=>chrome.alarms.create('iwork-collector-poll',{periodInMinutes:0.5});
-chrome.runtime.onInstalled.addListener(()=>{ensureAlarm();poll();});
-chrome.runtime.onStartup.addListener(()=>{ensureAlarm();poll();});
+chrome.runtime.onInstalled.addListener(()=>{ensureAlarm();poll();configureSidePanel();});
+chrome.runtime.onStartup.addListener(()=>{ensureAlarm();poll();configureSidePanel();});
+configureSidePanel();
 chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name==='iwork-collector-poll')poll();});
 chrome.downloads.onChanged.addListener(change=>{if(change.state)poll();});
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{

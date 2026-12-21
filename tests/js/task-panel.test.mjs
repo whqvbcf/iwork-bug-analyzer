@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTaskPanel } from '../../extension/lib/task-panel.mjs';
+import { createTaskPanel, taskActions } from '../../extension/lib/task-panel.mjs';
 
 const job = (id, status, updated) => ({job_id: id, bug_id: id, status, updated_at: updated});
 const deferred = () => {let resolve, reject; const promise = new Promise((res, rej) => {resolve = res; reject = rej;}); return {promise, resolve, reject};};
@@ -95,4 +95,16 @@ test('an action failure releases the busy button and propagates the error', asyn
   panel.setJobs(twoJobs());
   await assert.rejects(panel.runAction('resume', async () => {throw new Error('任务正在处理中');}), /任务正在处理中/);
   assert.equal(panel.isBusy('resume'), false);
+});
+
+
+test('the task menu follows server actions and does not repeat pending deletion', () => {
+  const ids = (available_actions, delete_pending = false) =>
+    taskActions({available_actions, delete_pending}).map(([id]) => id);
+  assert.deepEqual(ids(['cancel']), ['refresh', 'cancel', 'delete']);
+  assert.deepEqual(ids(['resume', 'archive']), ['refresh', 'resume', 'archive', 'delete']);
+  assert.deepEqual(ids(['archive']), ['refresh', 'archive', 'delete']);
+  assert.deepEqual(ids(['unarchive']), ['refresh', 'recapture', 'unarchive', 'delete']);
+  assert.deepEqual(ids(['recapture']), ['refresh', 'recapture', 'delete']);
+  assert.deepEqual(ids(['resume'], true), ['refresh']);
 });

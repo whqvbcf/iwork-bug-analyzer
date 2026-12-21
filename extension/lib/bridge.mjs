@@ -137,12 +137,20 @@ export class CollectorBridge {
           delete state.jobs[jobId];
         }
         for (const summary of jobs) {
-          if (!deleted[summary.job_id] && (summary.revision ?? 0) >= (cache[summary.job_id]?.revision ?? 0)) {
-            cache[summary.job_id] = summary;
-          }
+          const previous = cache[summary.job_id];
+          const revision = summary.revision ?? 0;
+          const previousRevision = previous?.revision ?? 0;
+          if (deleted[summary.job_id] || revision < previousRevision) continue;
+          cache[summary.job_id] = revision === previousRevision && Array.isArray(previous?.gaps) &&
+            !Array.isArray(summary.gaps) ? {...summary, gaps:previous.gaps} : summary;
         }
         if (Array.isArray(result.jobs)) {
-          currentPage = jobs.map(summary => cache[summary.job_id])
+          currentPage = jobs.map(summary => {
+            const cached = cache[summary.job_id];
+            if (!cached || Array.isArray(summary.gaps)) return cached;
+            const {gaps, ...row} = cached;
+            return row;
+          })
             .filter(summary => summary && (!result.view || Boolean(summary.archived_at) === (result.view === 'archived')));
         }
         state.last_error='';
