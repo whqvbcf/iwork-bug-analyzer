@@ -84,6 +84,37 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(mentions[0]['name'], 'device_log.zip')
         self.assertEqual(mentions[0]['group']['name'], '平台问题群')
 
+    def test_prefixed_and_plain_group_file_mentions_share_one_target(self):
+        snapshot = normalize_snapshot({'bug_id':'123456', 'groups':[{'name':'平台问题群'}],
+                    'file_mentions':[{'name':'钉钉群          device_log.zip'},
+                                     {'name':'device_log.zip'}]})
+        candidates, gaps = discover(snapshot)
+        dws = [candidate for candidate in candidates if candidate['transport'] == 'dws']
+        targets = ordered_targets(dws)
+        self.assertFalse(gaps)
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(next(iter(targets)), 'mention-0')
+        self.assertEqual([candidate['priority'] for candidate in next(iter(targets.values()))], [1, 2])
+        self.assertEqual({candidate['name'] for candidate in dws}, {'device_log.zip'})
+
+    def test_same_file_name_in_different_groups_remains_two_targets(self):
+        snapshot = normalize_snapshot({'bug_id':'123456', 'groups':[{'name':'平台问题群'}, {'name':'测试问题群'}],
+                    'file_mentions':[{'name':'钉钉群          device_log.zip', 'group':{'name':'平台问题群'}},
+                                     {'name':'device_log.zip', 'group':{'name':'测试问题群'}}]})
+        candidates, gaps = discover(snapshot)
+        dws = [candidate for candidate in candidates if candidate['transport'] == 'dws']
+        self.assertFalse(gaps)
+        self.assertEqual(len(ordered_targets(dws)), 2)
+        self.assertEqual({candidate['group']['name'] for candidate in dws}, {'平台问题群', '测试问题群'})
+
+    def test_file_mention_with_spaces_keeps_the_original_file_name(self):
+        snapshot = normalize_snapshot({'bug_id':'123456', 'groups':[{'name':'平台问题群'}],
+                    'file_mentions':[{'name':'diagnostic log.zip'}]})
+        candidates, gaps = discover(snapshot)
+        mention = next(candidate for candidate in candidates if candidate['priority'] == 1)
+        self.assertFalse(gaps)
+        self.assertEqual(mention['name'], 'diagnostic log.zip')
+
     def test_multiple_groups_are_not_arbitrarily_assigned_to_unscoped_filename(self):
         snapshot = normalize_snapshot({'bug_id':'123456', 'groups':[{'name':'A群'},{'name':'B群'}],
                     'file_mentions':[{'name':'device.zip'}]})

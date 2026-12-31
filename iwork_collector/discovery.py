@@ -12,6 +12,7 @@ LOG_ID = re.compile(r'(?<!\w)log_[A-Za-z0-9][A-Za-z0-9._-]*', re.I)
 GROUP = re.compile(r'(?:钉钉群|日志群|讨论群|群名)\s*[：:]\s*[“"「]?([^\s，。；“”"「」]+?群)(?=[\s，。；”"」]|$)')
 BRACKET_GROUP = re.compile(r'(?:见|来自)\s*[：:]?\s*[【\[「“]([^】\]」”\n]+)[】\]」”]\s*(?:钉钉)?群?', re.U)
 DOWNLOAD_SUFFIX = re.compile(r'\.(?:zip|7z|rar|tar(?:\.gz)?|tgz|gz|log|txt|trace|perfetto-trace|mp4|png|jpe?g)(?:\.\d{3})?$', re.I)
+FILE_MENTION_PREFIX = re.compile(r'^\s*(?:钉钉群|日志群|讨论群|群内文件)\s*(?:[:：]\s*)?')
 
 
 def _clean_url(value):
@@ -19,6 +20,11 @@ def _clean_url(value):
     while value.endswith('(') or value.endswith('（'):
         value = value[:-1]
     return value
+
+
+def _normalize_file_mention_name(value):
+    name = str(value or '').strip()
+    return FILE_MENTION_PREFIX.sub('', name).strip()
 
 
 def _is_direct_file_url(value):
@@ -59,9 +65,14 @@ def discover(snapshot):
     # Legacy captures may have populated file_mentions from the whole page,
     # including comments. Do not turn comment-only log names into downloads.
     comment_text = '\n'.join(comments)
-    mentions = [item for item in snapshot.get('file_mentions', [])
-                if not (item.get('name') and item['name'] in comment_text
-                        and item['name'] not in description)]
+    mentions = []
+    for item in snapshot.get('file_mentions', []):
+        raw_name = str(item.get('name', '') or '')
+        normalized = _normalize_file_mention_name(raw_name)
+        if (raw_name or normalized) and (raw_name in comment_text or normalized in comment_text) \
+                and raw_name not in description and normalized not in description:
+            continue
+        mentions.append({**item, 'name': normalized} if normalized != raw_name else item)
     explicit_names = {m.get('name') for m in mentions}
     if groups:
         # Comment text records discussion and diagnostic context. File clues
@@ -86,6 +97,7 @@ def discover(snapshot):
             candidates.append(candidate)
     page_attachment_names = {candidate['name'] for candidate in candidates
                              if candidate.get('page_click') and candidate['source']['kind'] == 'attachments'}
+    processed_mentions = set()
     for index, item in enumerate(mentions):
         group = item.get('group')
         if not group and item.get('name') in page_attachment_names:
@@ -98,6 +110,10 @@ def discover(snapshot):
         if not group:
             gaps.append('文件线索缺少关联钉钉群：' + item.get('name', '未命名'))
             continue
+        mention_key = (group.get('name', ''), item.get('name', ''))
+        if mention_key in processed_mentions:
+            continue
+        processed_mentions.add(mention_key)
         matching = [c for c in candidates if c['priority'] == 3 and c['name'] == item.get('name')]
         target_id = item.get('target_id') or (matching[0]['target_id'] if len(matching) == 1 else 'mention-' + str(index))
         candidates.append(dict(item, id='mention-' + str(index),

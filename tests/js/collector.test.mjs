@@ -26,6 +26,7 @@ test('captures visible fixture with honest coverage, original names, and redacte
   assert.equal(snapshot.attachments[0].name,'日志.zip');
   assert.equal(snapshot.attachments[0].url,'https://iwork.example/download/1');
   assert.equal(snapshot.comments[0].text,'已上传日志');
+  assert.equal(snapshot.comments[0].source,'page');
   assert.equal(snapshot.coverage.complete,false);
   assert.ok(snapshot.coverage.gaps.some(gap=>gap.includes('显示')));
   assert.ok(!JSON.stringify(snapshot).includes('secret-value'));

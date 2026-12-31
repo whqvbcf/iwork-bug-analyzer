@@ -731,6 +731,26 @@ class ServiceTests(unittest.TestCase):
         persisted = Path(a['folder']) / '.iwork/source' / a['job_id'] / 'ticket.json'
         self.assertNotIn('secret', persisted.read_text())
 
+    def test_comment_json_credentials_are_removed_without_losing_the_log(self):
+        payload = json.dumps({'status': 'FAIL', 'image': 'boot.img', 'access_token': 'private-1',
+                              'headers': {'Authorization': 'Basic private-2'},
+                              'password': ['private-3'], 'api_key': 'private-4'})
+        snapshot = self.snapshot(comments=[{'id': 'a', 'text': payload},
+            {'id': 'b', 'text': '诊断日志\n' + payload + '\n结束'},
+            {'id': 'c', 'text': json.dumps({'response': payload, 'events': [payload]})}])
+        job = self.service.capture(snapshot)
+        folder = Path(job['folder'])
+        source = folder / '.iwork/source' / job['job_id'] / 'ticket.json'
+        saved = self.service.state.get(job['job_id'])['snapshot']['comments']
+        for output in [json.dumps(saved), source.read_text(), (folder / 'bugreport.md').read_text()]:
+            self.assertNotIn('private-', output)
+            self.assertIn('boot.img', output)
+            self.assertIn('FAIL', output)
+        self.assertEqual(json.loads(saved[0]['text'])['password'], '[redacted]')
+        nested = json.loads(saved[2]['text'])
+        for value in (nested['response'], nested['events'][0]):
+            self.assertEqual(json.loads(value), json.loads(saved[0]['text']))
+
     def test_nested_archive_deleted_from_managed_staging(self):
         archive = Path(self.temp.name) / '设备日志.zip'
         with zipfile.ZipFile(archive, 'w') as stream:

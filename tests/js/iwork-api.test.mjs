@@ -31,7 +31,8 @@ test('reads iWork detail, nested comments, and change timeline from page APIs', 
   assert.equal(result.comments.length, 2);
   assert.equal(result.comments[1].parent_id, 'c1');
   assert.equal(result.timeline[0].text, '状态：处理中 → 已验证');
-  assert.equal(result.comment_coverage.complete, true);
+  assert.equal(result.comment_coverage.complete, false);
+  assert.equal(result.api_coverage.comments, true);
   assert.equal(result.timeline_coverage.complete, true);
   assert.equal(calls.length, 5);
   assert.match(calls[0].init.headers.authorization, /^Bearer /);
@@ -162,3 +163,118 @@ test('API coverage replaces the DOM-only scope warning while retaining unverifie
   assert.match(merged.coverage.gaps.join('\n'), /未证实完整/);
 });
 
+
+test('uses tree parent for empty parent markers and keeps explicit reply targets', async () => {
+  installPage({responses: [
+    {path: '/scrum/item/query', body: {data: {title: '测试'}}},
+    {path: '/scrum/comment/treeList', body: {data: [{id: 'root', parentId: 0, children: [
+      {id: 'first', parentId: ''}, {id: 'second', parentId: '0'}, {id: 'third', parentId: 'second'}
+    ]}]}}
+  ]});
+  const result = await collectIworkApiContext();
+  assert.deepEqual(result.comments.map(c => c.parent_id), ['', 'root', 'root', 'second']);
+  assert.equal(result.comment_coverage.count, 4);
+});
+
+test('keeps visible comments when treeList fails, changes shape or contradicts the page', async () => {
+  for (const body of [{success: false}, {data: {}}, {data: [null]}, {data: []}]) {
+    installPage({responses: [
+      {path: '/scrum/item/query', body: {data: {title: '测试'}}},
+      {path: '/scrum/comment/treeList', body}
+    ]});
+    const result = await collectIworkApiContext();
+    const merged = mergeIworkApiContext({comments: [{id: 'dom', text: '页面评论'}], coverage: {gaps: []}}, result);
+    assert.equal(merged.comments[0]?.text, '页面评论');
+    assert.equal(merged.comment_coverage.complete, false);
+    assert.match(merged.comment_coverage.gaps.join(' '), /评论/);
+  }
+});
+
+test('retains unmatched visible replies when only a partial tree is available', async () => {
+  for (const children of [{}, []]) {
+    installPage({responses: [
+      {path: '/scrum/item/query', body: {data: {title: '测试'}}},
+      {path: '/scrum/comment/treeList', body: {data: [{id: 'root', creatorName: '甲', content: '父', children}]}}
+    ]});
+    const context = await collectIworkApiContext();
+    const merged = mergeIworkApiContext({comments: [{id: 'root', text: '父'}, {id: 'reply', text: '子'}],
+      coverage: {gaps: []}}, context);
+    assert.deepEqual(merged.comments.map(c => c.text), ['父', '子']);
+    assert.equal(merged.comments[0].author, '甲');
+    assert.equal(merged.comments[1].source, 'page');
+    assert.equal(merged.comment_coverage.count, 2);
+    assert.match(merged.comment_coverage.gaps.join(' '), /页面/);
+  }
+});
+
+test('keeps log literals and extracts images from text-only fields in comment order', async () => {
+  installPage({responses: [
+    {path: '/scrum/item/query', body: {data: {title: '测试'}}},
+    {path: '/scrum/comment/treeList', body: {data: [
+      {id: 'json', contentText: '{"err":"bad"}'},
+      {id: 'expression', text: 'x < 2 && y > 3'},
+      {id: 'literal', content: '{"err":"bad"}'},
+      {id: 'code', content: '<p>x &lt; y</p><p>x < 2 && y > 3</p>'},
+      {id: 'img', text: '<img src="/a.png">'},
+      {id: 'two', text: '<img src="/b.png"><img src="/a.png">'}
+    ]}}
+  ]});
+  const result = await collectIworkApiContext();
+  assert.deepEqual(result.comments.map(c => c.text), ['{"err":"bad"}', 'x < 2 && y > 3',
+    '{"err":"bad"}', 'x < y\nx < 2 && y > 3', '', '']);
+  assert.deepEqual(result.comments[4].image_ids, ['api-image-1']);
+  assert.deepEqual(result.comments[5].image_ids, ['api-image-2', 'api-image-1']);
+});
+
+test('matches each page row at most once without conflating generated IDs or losing repeated replies', () => {
+  const merged = mergeIworkApiContext({comments: [{id: 'comment-1', text: '收到'},
+    {id: 'comment-2', text: '收到'}, {id: 'c3', text: '正文'}], coverage: {gaps: []}},
+  {ok: true, comments: [{id: 'comment-2', text: '收到'}, {id: 'c3', text: ''}]});
+  assert.deepEqual(merged.comments.map(c => c.text).filter(Boolean), ['收到', '正文', '收到']);
+  assert.equal(new Set(merged.comments.map(c => c.id)).size, merged.comments.length);
+});
+
+test('retains serialized image objects while leaving arbitrary JSON logs intact', async () => {
+  installPage({responses: [
+    {path: '/scrum/item/query', body: {data: {title: '测试'}}},
+    {path: '/scrum/comment/treeList', body: {data: [
+      {id: 'json', contentText: '["status",{"code":2}]'},
+      {id: 'img', content: JSON.stringify({type: 'image', attrs: {src: '/a.png'}})}
+    ]}}
+  ]});
+  const result = await collectIworkApiContext();
+  assert.equal(result.comments[0].text, '["status",{"code":2}]');
+  assert.deepEqual(result.comments[1].image_ids, ['api-image-1']);
+});
+
+test('does not merge comments or images of a different ticket after navigation', () => {
+  const merged = mergeIworkApiContext({bug_id: '1', comments: [], images: [], coverage: {gaps: []}},
+    {ok: true, bug_id: '2', comments: [{id: 'c'}], images: [{id: 'i'}]});
+  assert.deepEqual(merged.comments, []);
+  assert.deepEqual(merged.images, []);
+  assert.match(merged.coverage.gaps.join(' '), /编号不同/);
+});
+
+test('image fields in JSON logs remain text and quoted rich images keep their owner', async () => {
+  const log = '{"image":"boot.img","status":"fail"}';
+  const type = '{"type":"text","data":"error"}';
+  installPage({responses: [
+    {path: '/scrum/item/query', body: {data: {title: '测试'}}},
+    {path: '/scrum/comment/treeList', body: {data: [
+      {id: 'log', contentText: log}, {id: 'data', content: type}, {id: 'log2', text: log},
+      {id: 'quote', content: JSON.stringify(['blockquote', {}, ['p', {}, '现场'], ['img', {src: '/b.png'}]])}
+    ]}}
+  ]});
+  const result = await collectIworkApiContext();
+  assert.deepEqual(result.comments.map(c => c.text), [log, type, log, '现场']);
+  assert.deepEqual(result.images.map(i => i.comment_ids), [['quote']]);
+});
+
+test('uses visible text for the same stable reply ID when API only contains an image', () => {
+  const merged = mergeIworkApiContext({comments: [{id: 'child', text: '补充说明'}], coverage: {gaps: []}},
+    {ok: true, comments: [{id: 'root', text: '父'}, {id: 'child', parent_id: 'root', author: '乙',
+      image_ids: ['img1'], text: ''}]});
+  assert.equal(merged.comments.length, 2);
+  assert.deepEqual(merged.comments[1], {id: 'child', parent_id: 'root', author: '乙', image_ids: ['img1'],
+    text: '补充说明', text_source: 'page'});
+});

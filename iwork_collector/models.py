@@ -13,6 +13,38 @@ URL = re.compile(r'https?://[^\s<>"\[\]，。；（）]+')
 # document image; it must not change the snapshot identity across re-captures.
 ONE_TIME_RESOURCE = re.compile(r'(/api/document/fileRelation/getRelatedFile/[0-9a-fA-F]{32}/)[0-9a-fA-F]{32}')
 FILE_FIELDS = {'name', 'fileName', 'filename', 'original_name', 'path', 'local_path', 'relative_path'}
+JSON_STRING = re.compile(r'"(?:[^"\\\r\n]|\\.)*"')
+JSON_SEPARATOR = re.compile(r'\s*:\s*')
+
+
+def _redact_json_fields(text, depth=0):
+    """Mask sensitive JSON values embedded in log lines without rewriting other fields."""
+    if '"' not in text or ':' not in text:
+        return text
+    decoder = json.JSONDecoder()
+    parts = []
+    end = 0
+    for match in JSON_STRING.finditer(text):
+        if match.start() < end:
+            continue
+        separator = JSON_SEPARATOR.match(text, match.end())
+        if not separator and '\\"' not in match[0]:
+            continue
+        try:
+            field, _ = decoder.raw_decode(text, match.start())
+            if separator and SECRET.search(field):
+                _, next_pos = decoder.raw_decode(text, separator.end())
+                parts.extend((text[end:separator.end()], '"[redacted]"'))
+                end = next_pos
+            elif not separator and ':' in field:
+                # Logs often embed serialized responses inside JSON strings.
+                clean = _redact_json_fields(field, depth + 1) if depth < 8 else '[redacted]'
+                if clean != field:
+                    parts.extend((text[end:match.start()], json.dumps(clean, ensure_ascii=False)))
+                    end = match.end()
+        except (ValueError, RecursionError):
+            continue
+    return ''.join(parts) + text[end:]
 
 
 def safe_url(value):
@@ -46,6 +78,7 @@ def redact(value):
     if isinstance(value, list):
         return [redact(v) for v in value]
     if isinstance(value, str):
+        value = _redact_json_fields(value)
         value = URL.sub(lambda m: safe_url(m.group()), value)
         value = re.sub(r'(?im)\b(Authorization|Cookie|Set-Cookie)\s*:\s*[^\r\n]+', r'\1: [redacted]', value)
         value = re.sub(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+', 'Bearer [redacted]', value)
@@ -71,6 +104,8 @@ def normalize_snapshot(value, trusted=False):
         result.setdefault(key, [])
         if not isinstance(result[key], list) or any(not isinstance(x, dict) for x in result[key]):
             raise ValueError(key + ' 必须是对象数组')
+    # Comment bodies have no download credentials to retain in the runtime job.
+    result['comments'] = redact(result['comments'])
     result.setdefault('fields', {})
     if not isinstance(result['fields'], dict):
         raise ValueError('fields 必须是对象')

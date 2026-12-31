@@ -4,13 +4,14 @@ import json
 import posixpath
 import re
 import shutil
+from collections import Counter, defaultdict
 from html import unescape
 from html.parser import HTMLParser
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from .models import redact
+from .models import ONE_TIME_RESOURCE, redact
 from .storage import atomic_json
 
 
@@ -233,6 +234,157 @@ def _material_lines(manifest, *, include_media=True):
     return lines
 
 
+def _event_time(value):
+    # iWork uses both offset-aware ISO dates and local wall-clock timestamps.
+    try:
+        date = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        if date.tzinfo:
+            local = date.astimezone(timezone(timedelta(hours=8)))
+            return local.replace(tzinfo=None).isoformat(sep=' ')
+    except (ValueError, OverflowError):
+        pass
+    return _cell(value)
+
+
+def _resource(url):
+    return ONE_TIME_RESOURCE.sub(r'\1[one-time-resource]', url)
+
+
+def _comment_image_paths(artifacts):
+    """Image numbers restart at each capture. Index each acquisition separately."""
+    resources, legacy = defaultdict(list), defaultdict(list)
+    digests = {}
+    for artifact in artifacts:
+        sources = [artifact.get('source') or {}, *artifact.get('additional_sources', [])]
+        for source in sources:
+            if source.get('kind', 'images') != 'images':
+                continue
+            url = source.get('url')
+            if url:
+                digests[artifact['path']] = artifact.get('sha256')
+                resources[_resource(url)].append((source, artifact['path']))
+            elif source.get('id'):
+                legacy[str(source['id'])].append((source, artifact['path']))
+        if not any(sources):
+            for key in [artifact.get('source_key'), *artifact.get('additional_source_keys', [])]:
+                if key and key.startswith('images-'):
+                    legacy[key[7:]].append(({}, artifact['path']))
+
+    def resolve(image, owner):
+        url = image.get('url')
+        candidates = resources[_resource(url)] if url else legacy[str(image.get('id'))]
+        matches = [(source, path) for source, path in candidates
+                   if not source.get('comment_ids') or owner in map(str, source['comment_ids'])]
+        exact = {path for source, path in matches if url and source['url'] == url}
+        paths = exact or {path for source, path in matches}
+        if len(paths) == 1:
+            return next(iter(paths))
+        # Recaptures can publish identical bytes to different conflict directories.
+        # Only use the positional ID to choose between proven identical copies.
+        hashes = {digests.get(path) for path in paths}
+        if len(hashes) == 1 and all(hashes):
+            return next((path for source, path in matches if path in paths and source.get('id') == image.get('id')),
+                        min(paths))
+        return None
+
+    return resolve
+
+
+def _parent_id(comment):
+    parent = str(comment.get('parent_id') or '').strip()
+    return '' if parent == '0' else parent
+
+
+def _comment_order(comments, unique):
+    """Walk parents before children in API order. Keep orphans and cycles visible."""
+    children = defaultdict(list)
+    for index, comment in enumerate(comments):
+        children[_parent_id(comment)].append(index)
+    seen = set()
+    for start in [*children[''], *range(len(comments))]:
+        stack = [(start, 0)]
+        while stack:
+            index, depth = stack.pop()
+            if index in seen:
+                continue
+            seen.add(index)
+            comment = comments[index]
+            yield comment, depth
+            identity = str(comment.get('id') or '')
+            if identity in unique:
+                stack.extend((child, depth + 1) for child in reversed(children[identity]))
+
+
+def _comment_lines(snapshot, manifest):
+    comments = snapshot.get('comments', [])
+    coverage = snapshot.get('comment_coverage') or {}
+    # Legacy snapshots set complete on HTTP success and count their own rows.
+    verified = (coverage.get('complete') and coverage.get('total') == len(comments)
+                and not coverage.get('gaps'))
+    if not comments:
+        if coverage.get('attempted') and not coverage.get('gaps'):
+            return ['已查询 iWork 评论接口，返回 0 条；完整性：' + ('已证实' if verified else '未证实')]
+        return ['本次没有取得评论，线上总数未核实。']
+
+    counts = Counter(str(c.get('id') or '') for c in comments)
+    unique = {str(c['id']): c for c in comments if c.get('id') and counts[str(c['id'])] == 1}
+    images, owned = defaultdict(list), defaultdict(list)
+    for image in snapshot.get('images', []):
+        key = str(image.get('id'))
+        images[key].append(image)
+        for owner in image.get('comment_ids') or []:
+            owned[str(owner)].append(key)
+    resolve = _comment_image_paths(manifest['artifacts'])
+    lines = []
+    replies = unverified = found = requested = 0
+    for comment, depth in _comment_order(comments, unique):
+        identity = str(comment.get('id') or '')
+        parent_id = _parent_id(comment)
+        relation = '主评论'
+        if comment.get('source') == 'page':
+            unverified += 1
+            relation = '页面可见记录，层级待核实'
+        elif parent_id:
+            replies += 1
+            if depth:
+                author = unique[parent_id].get('author') or '作者未提供'
+                relation = '回复 [' + _cell(author) + ' / ' + _cell(parent_id) + '](#comment-' + quote(parent_id, safe='') + ')'
+            else:
+                relation = '回复关系待核实，原评论 ID ' + _cell(parent_id)
+        if identity in unique:
+            lines += ['<a id="comment-' + quote(identity, safe='') + '"></a>', '']
+        else:
+            relation += '（评论 ID 缺失或重复）'
+        if comment.get('text_source') == 'page':
+            relation += '（正文来自页面）'
+        lines += ['#' * min(3 + depth, 6) + ' ' + _cell(comment.get('author') or '作者未提供') + ' / ' + _cell(identity), '',
+                  '- 时间：' + _event_time(comment.get('time')) + '；' + relation, '']
+        keys = dict.fromkeys([*map(str, comment.get('image_ids') or []), *owned[identity]])
+        text = str(comment.get('text') or '').strip() or ('（仅图片）' if keys else '（无正文）')
+        lines.extend('> ' + _cell(line) if line.strip() else '>' for line in text.splitlines())
+        lines.append('')
+        for key in keys:
+            requested += 1
+            image = images[key][0] if len(images[key]) == 1 else {}
+            owners = image.get('comment_ids') or []
+            path = None
+            if image and identity in unique and (not owners or identity in map(str, owners)):
+                path = resolve(image, identity)
+            name = _cell(image.get('name') or key)
+            if path:
+                found += 1
+                lines += ['![' + name + '](' + quote(path, safe='/') + ')', '']
+            else:
+                lines += ['- 评论图片未取得或归属不明：' + name, '']
+    summary = f"本次快照含主评论 {len(comments) - replies - unverified} 条，回复 {replies} 条，"
+    if unverified:
+        summary += f"另有页面可见记录 {unverified} 条，"
+    summary += f"已关联图片 {found}/{requested} 处。" + ('线上总数已核实。' if verified else '线上总数未核实。')
+    if coverage.get('gaps'):
+        summary += '评论接口采集有缺口。'
+    return [summary, '', '带时区的时间已换算为北京时间（UTC+8），其余保留原值。', '', *lines]
+
+
 def render(job, manifest):
     snapshot = redact(job['snapshot'])
     links = _local_reference_links(job, manifest)
@@ -250,40 +402,10 @@ def render(job, manifest):
     for key, value in snapshot.get('fields', {}).items():
         lines.append('- ' + _cell(key) + '：' + _link_references(value, links, has_media, cell=True))
     lines += ['', '## 评论与时间线', '']
-    comments = {str(c.get('id')): c for c in snapshot.get('comments', [])}
-    for comment in snapshot.get('comments', []):
-        identity = str(comment.get('id') or '')
-        parent_id = str(comment.get('parent_id') or '')
-        parent = comments.get(parent_id, {})
-        relation = ('回复 [' + _cell(parent.get('author') or '作者未提供') + ' / ' + _cell(parent_id) +
-                    '](#comment-' + quote(parent_id, safe='') + ')') if parent_id else '主评论'
-        lines += ['<a id="comment-' + quote(identity, safe='') + '"></a>', '',
-                  '### ' + _cell(comment.get('author') or '作者未提供') + ' / ' + _cell(identity), '',
-                  '- 时间：' + _cell(comment.get('time')) + '；' + relation, '']
-        lines.extend('> ' + _cell(line) for line in (comment.get('text') or '（图片或空评论）').splitlines())
-        lines.append('')
-        for image in snapshot.get('images', []):
-            if image.get('id') not in comment.get('image_ids', []) and identity not in image.get('comment_ids', []):
-                continue
-            source_id = 'images-' + str(image.get('id'))
-            artifact = next((a for a in manifest['artifacts'] if a.get('source_key') == source_id
-                             or source_id in a.get('additional_source_keys', [])
-                             or any(s.get('id') == image.get('id') for s in
-                                    [a.get('source', {}), *a.get('additional_sources', [])])), None)
-            if artifact:
-                lines += ['![' + _cell(image.get('name')) + '](' + quote(artifact['path'], safe='/') + ')', '']
-            else:
-                lines += ['- 评论图片未取得：' + _cell(image.get('name')), '']
-    if not snapshot.get('comments'):
-        coverage = snapshot.get('comment_coverage') or {}
-        if coverage.get('attempted'):
-            lines.append('已查询 iWork 评论接口，返回 0 条；完整性：' + ('已证实' if coverage.get('complete') else '未证实'))
-        else:
-            lines.append('本次没有取得评论；是否完整见采集范围。')
-    lines.append('')
+    lines += _comment_lines(snapshot, manifest) + ['']
     lines.append('### 变更时间线')
     for entry in snapshot.get('timeline', []):
-        lines.append('- ' + _cell(entry.get('time')) + ' / ' + _cell(entry.get('author') or '作者未提供') +
+        lines.append('- ' + _event_time(entry.get('time')) + ' / ' + _cell(entry.get('author') or '作者未提供') +
                      ' / ' + _cell(entry.get('id')) + '：' + _cell(_plain(entry.get('text'))))
     if not snapshot.get('timeline'):
         coverage = snapshot.get('timeline_coverage') or {}

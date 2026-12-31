@@ -163,7 +163,7 @@ class ReportTests(unittest.TestCase):
             'snapshot': {
                 'title': '缺陷', 'url': 'https://iwork.example/bug/2', 'description': '问题',
                 'fields': {}, 'comments': [], 'timeline': [],
-                'comment_coverage': {'attempted': True, 'complete': True},
+                'comment_coverage': {'attempted': True, 'complete': True, 'total': 0},
                 'timeline_coverage': {'attempted': True, 'complete': False},
                 'coverage': {'complete': False, 'gaps': ['时间线接口失败']}
             },
@@ -203,6 +203,81 @@ class ReportLocalLinkTests(unittest.TestCase):
 
     def manifest(self, artifacts):
         return {'revision': 1, 'artifacts': artifacts, 'archives': [], 'images': [], 'gaps': ['hidden-gap']}
+
+    def test_comment_image_reuse_checks_resource_and_owner_across_captures(self):
+        image = {'id': 'api-image-1', 'name': 'image.png', 'url': 'https://example.org/current.png',
+                 'comment_ids': ['reply']}
+        job = self.job(snapshot={'comments': [{'id': 'root'}, {'id': 'reply', 'parent_id': 'root',
+                                'image_ids': [image['id']]}], 'images': [image]})
+        source = dict(image, kind='images')
+        stale = {'path': 'old.png', 'source_key': 'images-api-image-1',
+                 'source': dict(source, url='https://example.org/old.png', comment_ids=['other'])}
+        current = {'path': 'files/image.png', 'source': {'kind': 'attachments'},
+                   'additional_sources': [source]}
+        for artifacts in ([stale, current], [current, stale]):
+            block = render(job, self.manifest(artifacts)).split('### 变更时间线')[0]
+            self.assertIn('![image.png](files/image.png)', block)
+            self.assertIn('仅图片', block)
+            self.assertNotIn('old.png', block)
+        # Inserting another comment changes the destination for the same bytes.
+        current['sha256'] = 'a' * 64
+        copy = dict(current, path='another/image.png', additional_sources=[dict(source, id='api-image-2')])
+        block = render(job, self.manifest([copy, current])).split('### 变更时间线')[0]
+        self.assertIn('![image.png](files/image.png)', block)
+        for artifacts in ([stale], [dict(stale, source=dict(source, comment_ids=['other']))],
+                          [current, dict(copy, sha256='b' * 64)], [current, dict(copy, sha256=None)]):
+            block = render(job, self.manifest(artifacts)).split('### 变更时间线')[0]
+            self.assertNotIn('![', block)
+            self.assertIn('评论图片未取得', block)
+
+    def test_replies_grouped_by_parent_and_preserve_blank_lines_and_local_time(self):
+        job = self.job(snapshot={'comments': [
+            {'id': 'c2', 'parent_id': 'c1', 'author': '乙', 'time': '2026-01-01T19:00:00.000Z',
+             'text': '第一段\n\n第二段'},
+            {'id': 'c1', 'author': '甲', 'time': '2026-01-02 02:00:00'},
+            {'id': 'c3', 'author': '丙'}],
+            'comment_coverage': {'attempted': True, 'complete': True, 'count': 3}})
+        block = render(job, self.manifest([])).split('### 变更时间线')[0]
+        self.assertLess(block.index('甲 / c1'), block.index('#### 乙 / c2'))
+        self.assertLess(block.index('乙 / c2'), block.index('丙 / c3'))
+        self.assertIn('主评论 2 条', block)
+        self.assertIn('回复 1 条', block)
+        self.assertIn('线上总数未核实', block)
+        self.assertIn('2026-01-02 03:00:00', block)
+        self.assertIn('2026-01-02 02:00:00', block)
+        self.assertIn('> 第一段\n>\n> 第二段', block)
+
+    def test_page_only_rows_do_not_create_false_roots_or_replies(self):
+        job = self.job(snapshot={'comments': [
+            {'id': 'c1', 'parent_id': '0', 'text': '原文'},
+            {'id': 'dom2', 'source': 'page', 'text': '回复内容'}]})
+        block = render(job, self.manifest([])).split('### 变更时间线')[0]
+        self.assertIn('主评论 1 条，回复 0 条', block)
+        self.assertIn('页面可见记录 1 条', block)
+        self.assertIn('层级待核实', block)
+        self.assertNotIn('原评论 ID 0', block)
+
+    def test_refreshed_one_time_resource_ignores_image_number_but_checks_owner(self):
+        base = 'https://example.org/api/document/fileRelation/getRelatedFile/' + 'a' * 32 + '/'
+        job = self.job(snapshot={'comments': [{'id': 'c1', 'image_ids': ['new']}],
+                                 'images': [{'id': 'new', 'url': base + 'b' * 32}]})
+        artifact = {'path': 'old.png', 'source': {'kind': 'images', 'id': 'old', 'url': base + 'c' * 32,
+                                                  'comment_ids': ['c1']}}
+        self.assertIn('![new](old.png)', render(job, self.manifest([artifact])))
+        artifact['source']['comment_ids'] = ['c2']
+        self.assertNotIn('![new]', render(job, self.manifest([artifact])))
+
+    def test_invalid_reply_references_preserve_text_without_broken_links(self):
+        job = self.job(snapshot={'comments': [
+            {'id': 'a', 'parent_id': 'b', 'text': '一'},
+            {'id': 'b', 'parent_id': 'a', 'text': '二'},
+            {'id': 'c', 'parent_id': 'missing', 'text': '三', 'image_ids': ['lost']}]})
+        block = render(job, self.manifest([])).split('### 变更时间线')[0]
+        for text in ['一', '二', '三']:
+            self.assertEqual(block.count('> ' + text), 1)
+        self.assertNotIn('](#comment-missing)', block)
+        self.assertIn('回复关系', block)
+        self.assertIn('评论图片未取得', block)
 
     def test_original_archive_name_links_to_local_extracted_directory_by_source(self):
         manifest = self.manifest([

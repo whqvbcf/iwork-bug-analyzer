@@ -244,7 +244,8 @@ export function collectTicket(selectors = {}, attachmentNames = []) {
   }
   for (const [key, value] of Object.entries(facts)) if (!fields[key]) fields[key] = bounded(redact(value));
   const comments = nodes('comment').slice(0, 500).map((node,index) => {
-    const comment = {id:node.getAttribute('data-id') || `comment-${index+1}`,text:bounded(text(node))};
+    const id = node.getAttribute('data-id');
+    const comment = {id:id || `comment-${index+1}`, generated_id:!id, source:'page', text:bounded(text(node))};
     const time = node.getAttribute('data-time');
     if (time) comment.time = redact(time);
     return comment;
